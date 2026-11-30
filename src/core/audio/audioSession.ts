@@ -38,27 +38,18 @@ type NativeAudioSession = {
 let native: NativeAudioSession | null = null;
 let available = false;
 
-/** 动态加载；失败返回 null（降级为空操作） */
+/**
+ * 注入音频会话实现（@rn-media/audio-session 是预发布包，未上 npm）。
+ * App 启动时若可用则注入；未注入时全部降级为空操作，不影响主闭环。
+ * 用注入而非动态 require，Metro 才能静态分析打包。
+ */
+export function setAudioSessionImpl(impl: NativeAudioSession | null): void {
+  native = impl;
+  available = !!impl;
+}
+
 function load(): NativeAudioSession | null {
-  if (native) return native;
-  // 优先 @rn-media/audio-session（源码 workspace link 后可用）；回退到已发布的同类包
-  for (const name of [
-    '@rn-media/audio-session',
-    '@rn-media/audio-session/src',
-    'react-native-audio-session',
-  ]) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const mod = require(name);
-      const candidate = mod?.default ?? mod;
-      if (candidate && typeof candidate === 'object') {
-        native = candidate as NativeAudioSession;
-        available = true;
-        return native;
-      }
-    } catch { /* 尝试下一个 */ }
-  }
-  return null;
+  return native;
 }
 
 export function isAudioSessionAvailable(): boolean {

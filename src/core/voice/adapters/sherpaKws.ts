@@ -8,7 +8,7 @@
 
 import { resolveModelPath } from '../modelPaths';
 import type { IKws } from '../types';
-import { t } from '../../../i18n';
+import { t } from '../../i18n';
 
 type NativeKws = {
   onKeywordDetected?: (cb: (k: string) => void) => void;
@@ -25,17 +25,15 @@ export interface SherpaKwsOptions {
   modelPath?: string;
 }
 
-/** 动态加载 sherpa-onnx RN 模块，尝试多种导出形态 */
+/** 加载 sherpa-onnx RN 模块（静态 require，Metro 可分析；多种导出形态兼容） */
 function loadSherpa(): any {
-  for (const name of ['@siteed/sherpa-onnx.rn', 'react-native-sherpa-onnx']) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const mod = require(name);
-      const candidate = mod?.SherpaOnnx ?? mod?.default?.SherpaOnnx ?? mod?.default ?? mod;
-      if (candidate) return candidate;
-    } catch { /* 尝试下一个包 */ }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('@siteed/sherpa-onnx.rn');
+    return mod?.SherpaOnnx ?? mod?.default?.SherpaOnnx ?? mod?.default ?? mod ?? null;
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export class SherpaKws implements IKws {

@@ -45,6 +45,18 @@ export interface AppConfig {
    * 开启时额外发 ai.token 供逐字动画/调试，IPC 消息数显著增加。
    */
   streamTokens?: boolean;
+  /** ASR / TTS 失败重试次数（默认 2，即最多调用 3 次） */
+  retryTimes?: number;
+  /**
+   * 慢提示阈值（毫秒）：某阶段超过该时间仍无结果，播报安抚语。
+   * 默认 ASR 1500 / LLM 3000 / TTS 2000；0 = 关闭该阶段慢提示。
+   */
+  slowPromptMs?: { asr?: number; llm?: number; tts?: number };
+  /**
+   * 提示是否语音播报（默认 true，照顾不看屏幕场景：开车/闭眼/盲用）。
+   * 关闭时只在 UI 文字显示；开启时慢提示/失败安抚都会经 TTS 播报。
+   */
+  voicePrompts?: boolean;
   /** 内置定位/时间工具与 Skill（默认开启） */
   builtins?: { location?: boolean; time?: boolean };
   /** 是否打印调试日志 */
@@ -87,6 +99,13 @@ export const config: AppConfig = {
   mcp: injected.mcp,
   remoteSkills: injected.remoteSkills,
   streamTokens: injected.streamTokens ?? false,
+  retryTimes: injected.retryTimes ?? 2,
+  voicePrompts: injected.voicePrompts ?? true,
+  slowPromptMs: {
+    asr: injected.slowPromptMs?.asr ?? 1500,
+    llm: injected.slowPromptMs?.llm ?? 3000,
+    tts: injected.slowPromptMs?.tts ?? 2000,
+  },
   builtins: injected.builtins ?? { location: true, time: true },
   debug: injected.debug ?? false,
 };

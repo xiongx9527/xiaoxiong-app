@@ -17,7 +17,7 @@ export interface ChatMessage {
   created_at: number;
 }
 
-interface DbResult extends NodeMessage {
+interface DbResult {
   type: 'db.result';
   id: string;
   ok: boolean;
@@ -32,7 +32,7 @@ function requestClean(payload: Record<string, unknown>, timeoutMs = 10000): Prom
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout>;
     const off = onNodeMessage((msg: NodeMessage) => {
-      const r = msg as DbResult;
+      const r = msg as unknown as DbResult;
       if (r.type !== 'db.result' || r.id !== id) return;
       off(); clearTimeout(timer);
       if (!r.ok) reject(new Error(r.error ?? t('error.dbFailed')));

@@ -38,7 +38,9 @@ export function createNodeJsAiHandler(): AiHandler | null {
 
     ctx.signal.addEventListener('abort', () => {
       off();
-      reject(new DOMException('Aborted', 'AbortError'));
+      const err = new Error('Aborted');
+      err.name = 'AbortError';
+      reject(err);
     }, { once: true });
 
     sendToNode({

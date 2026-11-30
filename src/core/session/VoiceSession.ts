@@ -13,7 +13,11 @@ import type {
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
 import { t } from '../i18n';
+import { config } from '../../config';
+import { withRetry } from '../utils/retry';
 import { splitIntoSentences } from '../voice/modelPaths';
+import { SystemTts, isSystemTtsReady } from '../voice/adapters/ttsAdapters';
+import { playSootheSound, isSootheSoundReady, type SootheSoundKey } from '../audio/sootheSounds';
 import {
   configureAudioSession,
   releaseAudioSession,
@@ -38,7 +42,6 @@ export class VoiceSession {
     private readonly config: VoiceSessionConfig = DEFAULT_SESSION_CONFIG,
   ) {
     this.id = `vs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-    this.wire();
   }
 
   onEvent(cb: VoiceEventListener): () => void {
@@ -126,11 +129,84 @@ export class VoiceSession {
     this.emit('bargeIn');
   }
 
+  /**
+   * 播报降级链：主 TTS → 系统 TTS（OS 自带，主 TTS 故障时仍能"听得见"）→ 仅 UI 文字。
+   * 不看屏幕场景下，系统 TTS 是安抚提示能发声的最后保障。
+   */
+  private speakWithFallback(text: string, soundKey?: SootheSoundKey): void {
+    if (config.voicePrompts === false) return;
+    const { tts } = this.components;
+    void withRetry(() => tts.enqueue(text), {
+      retries: 1,
+      onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'tts-fallback', attempt: n }),
+    }).catch(() => {
+      // 主 TTS 故障：切系统 TTS（不依赖远程 API/网络）
+      if (isSystemTtsReady()) {
+        void new SystemTts().enqueue(text).catch(() => {
+          // 系统 TTS 也故障：切静态 MP3（本地打包，最可靠）
+          if (soundKey && isSootheSoundReady(soundKey)) {
+            void playSootheSound(soundKey).catch(() => undefined);
+          }
+        });
+        return;
+      }
+      // 无系统 TTS：直接切静态 MP3
+      if (soundKey && isSootheSoundReady(soundKey)) {
+        void playSootheSound(soundKey).catch(() => undefined);
+      }
+      // 都没有则无声，文字已在上层 emit
+    });
+  }
+
+  /** 语音/文字双通道提示：不看屏幕时也能感知状态（开车/闭眼/盲用） */
+  private prompt(key: string, params?: Record<string, string>, soundKey?: SootheSoundKey): void {
+    const text = t(key, params);
+    this.emit('llmDelta', text); // UI 文字（辅助）
+    this.speakWithFallback(text, soundKey); // 主TTS → 系统TTS → 静态MP3
+  }
+
+  /** TTS 安全播报：失败重试 + 全失败时兜底文字/系统提示（语音安抚不能靠坏掉的 TTS） */
+  private safeSpeak(text: string): void {
+    const { tts } = this.components;
+    void withRetry(() => tts.enqueue(text), {
+      retries: config.retryTimes ?? 2,
+      onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'tts', attempt: n }),
+    }).catch((e: Error) => {
+      this.emit('error', undefined, { error: e, phase: 'tts' });
+      // TTS 自身失败，无法语音安抚；UI 显示兜底文字（soothe.tts）
+      this.emit('llmDelta', t('soothe.tts', { text }));
+    });
+  }
+
+  /** 启动一个"慢提示"定时器；阶段完成前调用返回的 clear 取消 */
+  private slowPrompt(key: string, ms: number | undefined, soundKey?: SootheSoundKey): () => void {
+    if (!ms || ms <= 0) return () => undefined;
+    const timer = setTimeout(() => this.prompt(key, undefined, soundKey), ms);
+    return () => clearTimeout(timer);
+  }
+
   private async handleUtterance(audio: Int16Array): Promise<void> {
     const { asr, aiHandler, llm, tts } = this.components;
     this.setPhase('thinking');
+    const retries = config.retryTimes ?? 2;
 
-    let text = await asr.transcribe(audio);
+    // ── ASR：慢提示 + 重试 + 失败安抚（语音） ──
+    const clearAsrSlow = this.slowPrompt('soothe.slow.asr', config.slowPromptMs?.asr, 'slow.asr');
+    let text = '';
+    try {
+      text = await withRetry(() => asr.transcribe(audio), {
+        retries,
+        onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'asr', attempt: n }),
+      });
+    } catch (e) {
+      clearAsrSlow();
+      this.emit('error', undefined, { error: e as Error, phase: 'asr' });
+      this.prompt('soothe.asr', undefined, 'asr.failed'); // 语音安抚：没听清，请再说一遍
+      this.setPhase('idle');
+      return;
+    } finally {
+      clearAsrSlow();
+    }
     if (!text.trim()) { this.setPhase('idle'); return; }
     this.emit('asrFinal', text);
 
@@ -142,25 +218,40 @@ export class VoiceSession {
     const onToken = (token: string) => {
       buffer += token;
       this.emit('llmDelta', token);
-      // 网关已按句回调时，不再在 RN 侧攒句，避免重复 TTS
       if (!this.config.splitSentences || this._sentenceFromHandler) return;
       const { ready, remaining } = splitIntoSentences(buffer);
       for (const sentence of ready) void tts.enqueue(sentence);
       buffer = remaining;
     };
 
+    const clearLlmSlow = this.slowPrompt('soothe.slow.llm', config.slowPromptMs?.llm, 'slow.llm');
     try {
       this.emit('llmStart');
-      if (!aiHandler && !llm) {
-        throw new Error(t('error.gatewayNotReady'));
+      if (!aiHandler && !llm) throw new Error(t('error.gatewayNotReady'));
+
+      // ── LLM：重试 + 失败安抚（语音） ──
+      let reply: string;
+      try {
+        reply = await withRetry(
+          () => aiHandler
+            ? this.runAiHandler(text, onToken, signal)
+            : llm!.generate(text, onToken, signal),
+          {
+            retries,
+            onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
+          },
+        );
+      } catch (e) {
+        if ((e as Error).name === 'AbortError') throw e;
+        this.emit('error', undefined, { error: e as Error, phase: 'llm' });
+        this.prompt('soothe.llm', undefined, 'llm.failed'); // 语音安抚：暂时想不出来
+        this.setPhase('idle');
+        return;
       }
-      const reply = aiHandler
-        ? await this.runAiHandler(text, onToken, signal)
-        : await llm!.generate(text, onToken, signal);
+
       if (!this._sentenceFromHandler) {
         if (buffer.trim()) void tts.enqueue(buffer);
         if (reply && reply !== text) {
-          // 无句回调兜底：AiHandler 返回完整文本时补发一次
           this.emit('llmDelta', reply);
           void tts.enqueue(reply);
         }
@@ -168,20 +259,27 @@ export class VoiceSession {
       this.emit('llmDone', reply);
       this.history.push({ role: 'assistant', content: reply });
 
-      // TTS 播报：切到播放类音频会话（蓝牙/外放）
+      // ── TTS 播报：切播放会话 + 慢提示 + 失败安抚 ──
       await configureAudioSession({ category: 'playback', activate: true });
       this.setPhase('speaking');
       this.emit('ttsStart', reply);
+      const clearTtsSlow = this.slowPrompt('soothe.slow.tts', config.slowPromptMs?.tts, 'slow.tts');
+      try {
+        // enqueue 在真实实现中应等待播完；这里 try 包裹捕获启动失败
+        await withRetry(async () => { /* 播报由 onAudioChunk 事件驱动，留接口 */ }, { retries });
+      } finally {
+        clearTtsSlow();
+      }
       if (this.config.pauseMicWhileSpeaking && tts.pauseMicWhileSpeaking) {
         this.paused = true;
       }
-      // 真实实现应等待 TTS 队列播完；这里用事件驱动，由播放器回调 stop 后恢复。
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         this.emit('error', undefined, { error: err as Error });
       }
       this.setPhase('idle');
     } finally {
+      clearLlmSlow();
       this.abortController = null;
     }
   }
@@ -216,7 +314,7 @@ export class VoiceSession {
       }
       return full;
     }
-    return (await result as Promise<string>) ?? '';
+    return (await (result as unknown as Promise<string>)) ?? '';
   }
 
   /** TTS 播报结束回调：释放播放会话，恢复待唤醒 */

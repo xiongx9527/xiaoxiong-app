@@ -70,9 +70,25 @@ export class ApiTts implements ITts {
   get pauseMicWhileSpeaking(): boolean { return true; }
 }
 
-/** 系统 TTS（零成本）：仅用于验证闭环 */
+/**
+ * 系统 TTS（OS 自带，零成本、不依赖远程 API）：作为主 TTS 故障时的兜底通道。
+ * 不看屏幕场景下，这是安抚提示能"听得见"的最后保障。
+ * 通过注入 speak/stop 实现（如 react-native-tts），未注入时静默（仅留 UI 文字）。
+ */
+let systemSpeak: ((text: string) => Promise<void>) | null = null;
+let systemStop: (() => Promise<void>) | null = null;
+
+export function setSystemTtsImpl(speak: (text: string) => Promise<void>, stop: () => Promise<void>): void {
+  systemSpeak = speak;
+  systemStop = stop;
+}
+export function isSystemTtsReady(): boolean { return !!systemSpeak; }
+
 export class SystemTts implements ITts {
-  async enqueue(_text: string): Promise<void> { /* 由 react-native-voice-activator 的 TTS adapter 实现 */ }
-  async stop(): Promise<void> { /* noop */ }
+  async enqueue(text: string): Promise<void> {
+    if (!systemSpeak) return; // 未注入：静默降级，UI 仍有文字
+    await systemSpeak(text);
+  }
+  async stop(): Promise<void> { await systemStop?.(); }
   get pauseMicWhileSpeaking(): boolean { return true; }
 }

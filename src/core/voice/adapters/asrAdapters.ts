@@ -82,5 +82,17 @@ function pcmToWav(pcm: Int16Array, sampleRate: number): string {
   const u8 = new Uint8Array(buf);
   let bin = '';
   for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-  return `data:audio/wav;base64,${btoa(bin)}`;
+  // RN (Hermes) 无全局 btoa，用纯 JS base64 编码
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bin.length; i += 3) {
+    const a = bin.charCodeAt(i);
+    const b = i + 1 < bin.length ? bin.charCodeAt(i + 1) : 0;
+    const c = i + 2 < bin.length ? bin.charCodeAt(i + 2) : 0;
+    const n = (a << 16) | (b << 8) | c;
+    out += chars[(n >> 18) & 63] + chars[(n >> 12) & 63]
+      + (i + 1 < bin.length ? chars[(n >> 6) & 63] : '=')
+      + (i + 2 < bin.length ? chars[n & 63] : '=');
+  }
+  return `data:audio/wav;base64,${out}`;
 }

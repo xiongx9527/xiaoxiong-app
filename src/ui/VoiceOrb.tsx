@@ -1,7 +1,7 @@
 /** 中央光球：对应现有 uni_app 首页 .orb（148px 脉冲呼吸 + 96px 内核）。 */
 
 import React, { useEffect, useRef } from 'react';
-import { Animated, StyleSheet, Text, TouchableOpacity } from 'react-native';
+import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from './theme';
 
 interface Props {

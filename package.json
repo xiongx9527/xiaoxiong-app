@@ -7,16 +7,20 @@
     "ios": "react-native run-ios",
     "lint": "eslint .",
     "start": "react-native start",
-    "test": "jest"
+    "test": "jest",
+    "type-check": "tsc --noEmit",
+    "build:android": "npm run type-check && react-native bundle --platform android --dev false --entry-file index.js --bundle-output /tmp/xiaoxiong.android.bundle --assets-dest /tmp/xiaoxiong-assets",
+    "build:ios": "npm run type-check && react-native bundle --platform ios --dev false --entry-file index.js --bundle-output /tmp/xiaoxiong.ios.bundle --assets-dest /tmp/xiaoxiong-assets"
   },
   "dependencies": {
-    "react": "19.3.0",
-    "react-native": "0.88.1",
     "@agentscope-ai/agentscope": "^0.0.15",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@siteed/sherpa-onnx.rn": "latest",
+    "expo-file-system": "^58.0.15",
     "llama.rn": "latest",
     "nodejs-mobile-react-native": "^0.8.0",
+    "react": "19.3.0",
+    "react-native": "0.88.1",
     "react-native-voice-activator": "latest",
     "zod": "^4.3.6"
   },
