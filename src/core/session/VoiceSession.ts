@@ -36,6 +36,9 @@ export class VoiceSession {
   private disposed = false;
   private offAudioInterrupt: (() => void) | null = null;
   private _sentenceFromHandler = false;
+  private ttsWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** 每轮对话递增；超时/失败后旧请求迟到的回调（onToken/onSentence）据此丢弃 */
+  private generation = 0;
 
   constructor(
     private readonly components: VoiceComponents,
@@ -121,7 +124,9 @@ export class VoiceSession {
 
   /** 打断：停止 TTS 与 LLM 生成，回到可唤醒状态 */
   async interrupt(): Promise<void> {
+    this.generation++; // 打断即作废当前轮，迟到结果不播报
     this.abortController?.abort();
+    if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
     await this.components.tts.stop();
     await releaseAudioSession();
     this.paused = false;
@@ -179,35 +184,54 @@ export class VoiceSession {
   }
 
   /**
-   * 启动"慢提示"：每 ms 播一次，最多 (slowPromptRepeat+1) 次，阶段完成前 clear 取消。
-   * 有限重复避免长时间静默，又不会无限循环。
+   * 启动"慢提示"：指数递增但封顶（借鉴重试退避 + 业界语音助手）。
+   * 首次 base 后逐次翻倍，到 cap 封顶：如 base=1.5s, cap=6s → 1.5s/3s/6s/6s。
+   * 有限次数（默认 3 次）+ 封顶，避免 24s 超长静默和无意义重复；阶段完成前 cancel 取消。
    */
   private slowPrompt(key: string, ms: number | undefined, soundKey?: SootheSoundKey): () => void {
     if (!ms || ms <= 0) return () => undefined;
     const max = Math.max(0, config.slowPromptRepeat ?? 2);
+    const cap = Math.max(ms, config.slowPromptCapMs ?? 6000);
     let count = 0;
-    const timer = setInterval(() => {
-      this.prompt(key, undefined, soundKey);
-      if (count++ >= max) clearInterval(timer);
-    }, ms);
-    return () => clearInterval(timer);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    const schedule = (delay: number) => {
+      if (cancelled || count > max) return;
+      timer = setTimeout(() => {
+        if (cancelled) return;
+        this.prompt(key, undefined, soundKey);
+        count++;
+        schedule(Math.min(delay * 2, cap)); // 指数递增，到 cap 封顶
+      }, delay);
+    };
+    schedule(ms);
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }
 
   private async handleUtterance(audio: Int16Array): Promise<void> {
     const { asr, aiHandler, llm, tts } = this.components;
     this.setPhase('thinking');
     const retries = config.retryTimes ?? 2;
+    const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
 
     // ── ASR：慢提示 + 重试 + 失败安抚（语音） ──
     const clearAsrSlow = this.slowPrompt('soothe.slow.asr', config.slowPromptMs?.asr, 'slow.asr');
     let text = '';
     try {
-      text = await withRetry(() => asr.transcribe(audio), {
-        retries,
-        onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'asr', attempt: n }),
-      });
+      text = await Promise.race([
+        withRetry(() => asr.transcribe(audio), {
+          retries,
+          onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'asr', attempt: n }),
+        }),
+        new Promise<string>((_, rej) => setTimeout(() => {
+          const e = new Error(t('error.asrTimeout'));
+          e.name = 'TimeoutError';
+          rej(e);
+        }, config.asrTimeoutMs ?? 10000)),
+      ]);
     } catch (e) {
       clearAsrSlow();
+      this.generation++;
       this.emit('error', undefined, { error: e as Error, phase: 'asr' });
       this.prompt('soothe.asr', undefined, 'asr.failed'); // 语音安抚：没听清，请再说一遍
       this.setPhase('idle');
@@ -224,6 +248,7 @@ export class VoiceSession {
 
     let buffer = '';
     const onToken = (token: string) => {
+      if (gen !== this.generation || this.phase === 'idle') return; // 结果已出/超时：丢弃迟到回调
       buffer += token;
       this.emit('llmDelta', token);
       if (!this.config.splitSentences || this._sentenceFromHandler) return;
@@ -237,20 +262,35 @@ export class VoiceSession {
       this.emit('llmStart');
       if (!aiHandler && !llm) throw new Error(t('error.gatewayNotReady'));
 
-      // ── LLM：重试 + 失败安抚（语音） ──
+      // ── LLM：超时(默认12s) + 重试 + 失败安抚（语音） ──
+      // 不能等底层 30s 默认超时：超过阈值即判失败安抚，不让用户干等
       let reply: string;
       try {
-        reply = await withRetry(
-          () => aiHandler
-            ? this.runAiHandler(text, onToken, signal)
-            : llm!.generate(text, onToken, signal),
-          {
-            retries,
-            onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
-          },
-        );
+        const timeoutMs = config.llmTimeoutMs ?? 12000;
+        reply = await Promise.race([
+          withRetry(
+            () => aiHandler
+              ? this.runAiHandler(text, onToken, signal)
+              : llm!.generate(text, onToken, signal),
+            {
+              retries,
+              onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
+            },
+          ),
+          new Promise<string>((_, rej) => setTimeout(() => {
+            const e = new Error(t('error.llmTimeout'));
+            e.name = 'TimeoutError';
+            rej(e);
+          }, timeoutMs)),
+        ]);
       } catch (e) {
         if ((e as Error).name === 'AbortError') throw e;
+        // 超时或失败：标记本轮作废，丢弃迟到回调；中止底层请求；清掉慢提示（结果已出不再安抚）
+        this.generation++;
+        if (this.abortController && !this.abortController.signal.aborted) {
+          this.abortController.abort();
+        }
+        clearLlmSlow();
         this.emit('error', undefined, { error: e as Error, phase: 'llm' });
         this.prompt('soothe.llm', undefined, 'llm.failed'); // 语音安抚：暂时想不出来
         this.setPhase('idle');
@@ -275,6 +315,14 @@ export class VoiceSession {
       try {
         // enqueue 在真实实现中应等待播完；这里 try 包裹捕获启动失败
         await withRetry(async () => { /* 播报由 onAudioChunk 事件驱动，留接口 */ }, { retries });
+        // watchdog：若 notifySpeechDone 迟迟不来，超时后自动恢复，避免卡在 speaking
+        const ttsTimeoutMs = config.ttsTimeoutMs ?? 20000;
+        this.ttsWatchdog = setTimeout(() => {
+          if (this.phase === 'speaking') {
+            this.emit('error', undefined, { error: new Error(t('error.ttsTimeout')), phase: 'tts' });
+            this.notifySpeechDone();
+          }
+        }, ttsTimeoutMs);
       } finally {
         clearTtsSlow();
       }
@@ -327,6 +375,7 @@ export class VoiceSession {
 
   /** TTS 播报结束回调：释放播放会话，恢复待唤醒 */
   notifySpeechDone(): void {
+    if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
     this.paused = false;
     void releaseAudioSession();
     this.setPhase('idle');

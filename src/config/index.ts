@@ -63,6 +63,17 @@ export interface AppConfig {
    * 每次间隔 = slowPromptMs 对应阶段阈值。
    */
   slowPromptRepeat?: number;
+  /** 慢提示间隔上限（毫秒，默认 6000）：指数递增到此封顶，避免 24s 这种超长静默 */
+  slowPromptCapMs?: number;
+  /**
+   * LLM 总超时（毫秒，默认 12000）：超过即判失败并走安抚，不等底层 30s 默认超时。
+   * 配合 slowPromptMs.llm（默认 3s）使用：3s 慢提示 → 12s 超时安抚。
+   */
+  llmTimeoutMs?: number;
+  /** TTS 合成/播报总超时（毫秒，默认 20000）。超时即走安抚，不等到底层默认超时 */
+  ttsTimeoutMs?: number;
+  /** ASR 识别超时（毫秒，默认 10000） */
+  asrTimeoutMs?: number;
   /** 内置定位/时间工具与 Skill（默认开启） */
   builtins?: { location?: boolean; time?: boolean };
   /** 是否打印调试日志 */
@@ -108,10 +119,14 @@ export const config: AppConfig = {
   retryTimes: injected.retryTimes ?? 2,
   voicePrompts: injected.voicePrompts ?? true,
   slowPromptRepeat: injected.slowPromptRepeat ?? 2,
+  slowPromptCapMs: injected.slowPromptCapMs ?? 6000,
+  llmTimeoutMs: injected.llmTimeoutMs ?? 12000,
+  ttsTimeoutMs: injected.ttsTimeoutMs ?? 20000,
+  asrTimeoutMs: injected.asrTimeoutMs ?? 10000,
   slowPromptMs: {
     asr: injected.slowPromptMs?.asr ?? 1500,
-    llm: injected.slowPromptMs?.llm ?? 3000,
-    tts: injected.slowPromptMs?.tts ?? 2000,
+    llm: injected.slowPromptMs?.llm ?? 2000,
+    tts: injected.slowPromptMs?.tts ?? 1500,
   },
   builtins: injected.builtins ?? { location: true, time: true },
   debug: injected.debug ?? false,
