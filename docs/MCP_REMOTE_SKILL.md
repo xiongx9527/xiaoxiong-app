@@ -77,6 +77,18 @@ GET /skills/{name}       → { name, description, content(markdown) }
 }
 ```
 
+## 内置本地工具与 Skill（默认开启）
+
+| 能力 | 工具名 | Skill 命中词 | 实现 |
+| --- | --- | --- | --- |
+| 定位 | `get_current_location` | 我在哪 / 附近 / 位置 / where / nearby | `src/core/tools/builtinTools.ts` |
+| 时间 | `get_current_time` | 几点 / 今天几号 / 星期几 / what time | `src/core/tools/builtinTools.ts` |
+
+- 工具在 `buildVoiceSession()` 时由 `registerBuiltinTools()` 注册到 `ToolRegistry`，AgentScope 的 Toolkit 自动获得 function calling 能力。
+- Skill 由 `registerBuiltinSkills()` 注册，关键词命中后**不经过 LLM**，直接 `callTool` 返回结果。
+- 定位需 App 注入 `locationProvider`（读最近上报位置）或 `requestLocation`（请求一次定位并等待）；未授权返回友好提示，不报错。
+- 配置 `builtins: { location: false, time: false }` 可关闭（默认都开）。
+
 ## 四种能力注册示例
 
 ```ts

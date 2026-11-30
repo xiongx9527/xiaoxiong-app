@@ -35,7 +35,9 @@ export interface AppConfig {
     only?: string[];
   };
   /** 远程 Skill 清单地址（返回 { skills: [...] }） */
-  remoteSkills?: { manifestUrl: string; headers?: Record<string, string>; refreshMs?: number };
+  remoteSkills?: { baseUrl: string; apiKey?: string; retryCount?: number; refreshMs?: number };
+  /** 内置定位/时间工具与 Skill（默认开启） */
+  builtins?: { location?: boolean; time?: boolean };
   /** 是否打印调试日志 */
   debug: boolean;
 }
@@ -75,6 +77,7 @@ export const config: AppConfig = {
   },
   mcp: injected.mcp,
   remoteSkills: injected.remoteSkills,
+  builtins: injected.builtins ?? { location: true, time: true },
   debug: injected.debug ?? false,
 };
 

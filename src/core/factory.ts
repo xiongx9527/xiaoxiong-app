@@ -18,7 +18,9 @@ import { startNodeRuntime } from './nodejs/runtime';
 import { createNodeJsAiHandler } from './nodejs/NodeJsAiHandler';
 import { McpClient } from './mcp/client';
 import { registerMcpTools } from './mcp/toolBridge';
-import { loadRemoteSkills, getRemoteSkills, skillsToPromptAddon } from './skills/remote';
+import { loadRemoteSkills } from './skills/remote';
+import { registerBuiltinTools } from './tools/builtinTools';
+import { registerBuiltinSkills } from './skills/builtinSkills';
 import type { VoiceComponents } from './voice/types';
 
 export interface BuiltVoice {
@@ -51,6 +53,12 @@ export function buildVoiceSession(): BuiltVoice {
 
   const tools = new ToolRegistry();
   const skills = new SkillRouter();
+
+  // 内置本地能力：定位 / 时间（工具 + Skill），默认开启
+  if (config.builtins?.location !== false || config.builtins?.time !== false) {
+    registerBuiltinTools(tools);
+    registerBuiltinSkills(skills);
+  }
 
   // Handler 优先级（与现有 gateway 对齐，AgentScope 优先）：
   // 1) AgentScope TS：Agent + Toolkit（本地/MCP 工具）+ 远程 Skill 指引注入 sysPrompt
