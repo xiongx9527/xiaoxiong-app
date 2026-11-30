@@ -8,6 +8,7 @@ import { ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 
 import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
 import { setNodeLocale } from './src/core/nodejs/runtime';
+import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
 import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
@@ -25,6 +26,7 @@ function App() {
   useEffect(() => {
     let disposed = false;
     let instance: ReturnType<typeof buildVoiceSession> | null = null;
+    installPlayers(); // 真机播放器注入（expo-av + expo-speech）
     const off = onLocaleChange(() => {
       forceRender(n => n + 1);
       setNodeLocale(getLocale()); // 语言切换时同步
@@ -59,6 +61,7 @@ function App() {
       disposed = true;
       off();
       if (instance) void instance.session.stop();
+      void stopPlayback();
     };
   }, []);
 

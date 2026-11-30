@@ -28,6 +28,11 @@ export interface BuiltVoice {
 
 let remoteTtsPlayer: ((uri: string) => Promise<void>) | null = null;
 
+/** 模块级注入远程 TTS 播放器（由 playerSetup 在 App 启动时调用） */
+export function setRemoteTtsPlayer(play: (uri: string) => Promise<void>): void {
+  remoteTtsPlayer = play;
+}
+
 export function buildVoiceSession(): BuiltVoice {
   const keywords = config.session.keywords.includes('__WAKE_WORD__')
     ? [t('kws.keyword')]
