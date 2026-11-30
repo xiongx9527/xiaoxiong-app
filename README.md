@@ -47,12 +47,17 @@ src/
 ├── mcp/                     # MCP 客户端（SSE / Streamable HTTP）+ 工具桥接
 ├── skills/remote.ts         # 远程 Skill 清单加载
 └── ui/                      # VoiceOrb、ChatCards、SettingsSheet、主题
-nodejs-assets/nodejs-project/# Node.js 侧入口（AI 逻辑/工具/Skill）
+nodejs-assets/gateway/# Node.js 侧入口（AI 逻辑/工具/Skill）
+gateway/                     # 嵌入式 Node.js 网关（AgentScope + 工具 + Skill + SQLite）
 docs/
 ├── ARCHITECTURE.md          # 架构与闭环时序
 ├── MODEL_SETUP.md           # 模型下载与路径配置
 ├── API_SETUP.md             # ASR/LLM/TTS 走 API 的配置
-└── I18N_THEME.md            # 国际化与主题设置
+├── I18N_THEME.md            # 国际化与主题设置
+├── NODEJS_MOBILE.md         # 嵌入式网关
+├── MCP_REMOTE_SKILL.md      # MCP/远程 Skill 与工具
+├── AUDIO_SESSION.md         # 音频会话（可选增强）
+└── SQLITE_PERSISTENCE.md    # SQLite（Drizzle ORM）持久化
 ```
 
 ## 快速开始

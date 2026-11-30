@@ -35,7 +35,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
             {(['zh-CN', 'en-US'] as Locale[]).map(l => (
               <TouchableOpacity
                 key={l}
-                onPress={() => { void setLocale(l); setLoc(l); }}
+                onPress={() => { void setLocale(l).catch(() => undefined); }}
                 style={[styles.chip, { borderColor: tokens.border, backgroundColor: locale === l ? tokens.accent : 'transparent' }]}
               >
                 <Text style={{ color: locale === l ? '#fff' : tokens.textDim }}>
@@ -50,7 +50,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
             {(['dark', 'light'] as ThemeMode[]).map(m => (
               <TouchableOpacity
                 key={m}
-                onPress={() => { void setTheme(m); setMode(m); }}
+                onPress={() => { void setTheme(m).catch(() => undefined); }}
                 style={[styles.chip, { borderColor: tokens.border, backgroundColor: mode === m ? tokens.accent : 'transparent' }]}
               >
                 <Text style={{ color: mode === m ? '#fff' : tokens.textDim }}>

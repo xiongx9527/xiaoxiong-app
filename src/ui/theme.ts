@@ -64,14 +64,19 @@ export function getThemeMode(): ThemeMode { return currentMode; }
 export function getTheme(): ThemeTokens { return THEMES[currentMode]; }
 
 export async function initTheme(): Promise<ThemeMode> {
-  const saved = await storage.getItem('app.theme');
-  if (saved === 'dark' || saved === 'light') currentMode = saved;
+  try {
+    const saved = await storage.getItem('app.theme');
+    if (saved === 'dark' || saved === 'light') currentMode = saved;
+  } catch {
+    // 读取失败保持默认深色；写在 setTheme 时落 AsyncStorage
+  }
   return currentMode;
 }
 
 export async function setTheme(mode: ThemeMode): Promise<void> {
-  currentMode = mode;
+  // 先落盘再改内存：保证重启/更新后偏好不丢
   await storage.setItem('app.theme', mode);
+  currentMode = mode;
   listeners.forEach(fn => fn());
 }
 

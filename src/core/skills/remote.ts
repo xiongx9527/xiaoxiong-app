@@ -10,6 +10,7 @@
  */
 
 import type { ToolRegistry } from '../ai/tools';
+import { t } from '../i18n';
 
 export interface RemoteSkill {
   name: string;
@@ -95,10 +96,7 @@ export function skillsToPromptAddon(skills: RemoteSkill[]): string {
   const blocks = skills.map(s =>
     `### Skill: ${s.name}\n${s.description ? `${s.description}\n` : ''}${s.content}`.trim(),
   );
-  return [
-    '【可用技能指引·来自服务端动态配置】下面是本助手可用的技能操作指引，遇到对应场景时严格按指引调用工具，不要凭记忆或历史直接回答。',
-    ...blocks,
-  ].join('\n');
+  return [t('ai.skillGuide'), ...blocks].join('\n');
 }
 
 /** 当前已加载的远程 Skill（供 prompt 注入） */

@@ -1,35 +1,20 @@
 /**
- * 轻量持久化：优先 AsyncStorage（如已安装），否则退化为进程内存。
- * 用于保存语言与主题偏好，避免强依赖额外原生模块。
+ * 持久化偏好：只使用 AsyncStorage（不落内存兜底）。
+ *
+ * 不使用内存降级的原因：语言/主题偏好必须跨重启保存，内存态会让用户每次启动都回到默认值，
+ * 属于"假持久化"。未安装 AsyncStorage 时明确抛错，由调用方决定是否禁用相关设置。
  */
 
-type Store = {
-  getItem(k: string): Promise<string | null>;
-  setItem(k: string, v: string): Promise<void>;
-};
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
-let nativeStore: Store | null = null;
-const memory = new Map<string, string>();
-
-try {
-  // 可选依赖；未安装时走内存，不影响运行。
-  const mod = require('@react-native-async-storage/async-storage');
-  nativeStore = mod.default ?? mod;
-} catch {
-  nativeStore = null;
-}
-
-export const storage: Store = {
-  async getItem(k) {
-    if (nativeStore) {
-      try { return await nativeStore.getItem(k); } catch { /* 降级 */ }
-    }
-    return memory.get(k) ?? null;
+export const storage = {
+  getItem(k: string): Promise<string | null> {
+    return AsyncStorage.getItem(k);
   },
-  async setItem(k, v) {
-    memory.set(k, v);
-    if (nativeStore) {
-      try { await nativeStore.setItem(k, v); } catch { /* 降级 */ }
-    }
+  setItem(k: string, v: string): Promise<void> {
+    return AsyncStorage.setItem(k, v);
+  },
+  removeItem(k: string): Promise<void> {
+    return AsyncStorage.removeItem(k);
   },
 };

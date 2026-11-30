@@ -13,6 +13,11 @@ import type {
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
 import { splitIntoSentences } from '../voice/modelPaths';
+import {
+  configureAudioSession,
+  releaseAudioSession,
+  onAudioInterrupted,
+} from '../audio/audioSession';
 
 type Phase = 'idle' | 'wake' | 'listening' | 'thinking' | 'speaking';
 
@@ -24,6 +29,7 @@ export class VoiceSession {
   private abortController: AbortController | null = null;
   private paused = false;
   private disposed = false;
+  private offAudioInterrupt: (() => void) | null = null;
 
   constructor(
     private readonly components: VoiceComponents,
@@ -52,14 +58,28 @@ export class VoiceSession {
   /** 启动常驻链路：KWS 一直跑，VAD/ASR 由唤醒触发 */
   async start(): Promise<void> {
     const { kws, vad, asr, llm, tts } = this.components;
-    void llm; void tts;
-    await kws.start();
+    void llm; void tts; void asr;
+    // KWS 是本地核心能力：启动失败要明确报错（不静默降级成"永远唤不醒"），
+    // 但仍继续启动 VAD，让 push-to-talk（按键说话）可用。
+    try {
+      await kws.start();
+      kws.onKeywordDetected(async keyword => {
+        if (this.disposed || this.phase === 'speaking' || this.phase === 'thinking') return;
+        this.emit('wake', keyword);
+        await this.beginListening();
+      });
+    } catch (err) {
+      this.emit('error', undefined, {
+        error: err as Error,
+        reason: 'kws-unavailable',
+      });
+    }
     await vad.start();
 
-    kws.onKeywordDetected(async keyword => {
-      if (this.disposed || this.phase === 'speaking' || this.phase === 'thinking') return;
-      this.emit('wake', keyword);
-      await this.beginListening();
+    // 音频焦点被系统/其它 App 抢占 → 视为打断，停止播报并回收会话
+    this.offAudioInterrupt = onAudioInterrupted(() => {
+      if (this.disposed) return;
+      void this.interrupt();
     });
 
     vad.onSpeechStart(() => this.emit('speechStart'));
@@ -79,6 +99,8 @@ export class VoiceSession {
   }
 
   private async beginListening(): Promise<void> {
+    // 采集/识别：激活录音类音频会话
+    await configureAudioSession({ category: 'playAndRecord', activate: true });
     this.components.asr.reset();
     this.setPhase('listening');
     this.emit('listening');
@@ -96,6 +118,8 @@ export class VoiceSession {
   async interrupt(): Promise<void> {
     this.abortController?.abort();
     await this.components.tts.stop();
+    await releaseAudioSession();
+    this.paused = false;
     this.setPhase('idle');
     this.emit('bargeIn');
   }
@@ -136,6 +160,8 @@ export class VoiceSession {
       this.emit('llmDone', reply);
       this.history.push({ role: 'assistant', content: reply });
 
+      // TTS 播报：切到播放类音频会话（蓝牙/外放）
+      await configureAudioSession({ category: 'playback', activate: true });
       this.setPhase('speaking');
       this.emit('ttsStart', reply);
       if (this.config.pauseMicWhileSpeaking && tts.pauseMicWhileSpeaking) {
@@ -178,9 +204,10 @@ export class VoiceSession {
     return (await result as Promise<string>) ?? '';
   }
 
-  /** TTS 播报结束回调：恢复麦克风监听 */
+  /** TTS 播报结束回调：释放播放会话，恢复待唤醒 */
   notifySpeechDone(): void {
     this.paused = false;
+    void releaseAudioSession();
     this.setPhase('idle');
     this.emit('ttsEnd');
   }
@@ -188,6 +215,9 @@ export class VoiceSession {
   async stop(): Promise<void> {
     this.disposed = true;
     await this.interrupt();
+    this.offAudioInterrupt?.();
+    this.offAudioInterrupt = null;
+    await releaseAudioSession();
     await this.components.kws.stop();
     await this.components.vad.stop();
   }

@@ -11,6 +11,7 @@
 import type { AiHandler } from '../voice/types';
 import type { ToolRegistry } from './tools';
 import { getRemoteSkills, skillsToPromptAddon } from '../skills/remote';
+import { t } from '../i18n';
 import type { ApiEndpointConfig } from '../../config';
 
 export interface AgentScopeOptions {
@@ -69,7 +70,7 @@ export function createAgentScopeHandler(
   });
 
   const buildSysPrompt = () => [
-    opts.systemPrompt ?? '你是小熊语音助手，回答简洁、口语化。',
+    opts.systemPrompt ?? t('ai.systemPrompt'),
     skillsToPromptAddon(getRemoteSkills()),
   ].filter(Boolean).join('\n');
 

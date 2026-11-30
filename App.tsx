@@ -36,7 +36,12 @@ function App() {
     // const pcmStream = createPcmLiveStream({ sampleRate: 16000, channels: 1,
     //   onData: pcm => instance.session.feedAudio(pcm) });
     // pcmStream.start();
-    void instance.session.start();
+    void instance.session.start().catch(err => {
+      setEvents(prev => [...prev, {
+        type: 'error', sessionId: instance.session.id,
+        timestamp: Date.now(), error: err as Error,
+      }]);
+    });
 
     return () => { off(); void instance.session.stop(); };
   }, []);
