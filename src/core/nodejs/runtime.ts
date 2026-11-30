@@ -14,6 +14,8 @@ export type NodeMessage =
   | { type: 'tool.call'; id: string; name: string; args: Record<string, unknown> }
   | { type: 'tool.result'; id: string; result: unknown }
   | { type: 'ai.sentence'; id: string; text: string }
+  | { type: 'api.tts'; id: string; text: string }
+  | { type: 'api.tts.result'; id: string; playing?: { kind: 'url' | 'file' | 'base64'; value: string }; error?: string }
   | { type: 'app.locale'; locale: string }
   | { type: 'app.skills'; skills: Array<{ name: string; description?: string; keywords: string[]; tool: string; passthroughText?: boolean }> };
 

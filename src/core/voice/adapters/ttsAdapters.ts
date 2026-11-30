@@ -7,7 +7,6 @@
 
 import { resolveModelPath } from '../modelPaths';
 import type { ITts } from '../types';
-import type { ApiEndpointConfig } from '../../../config';
 
 export class SherpaTts implements ITts {
   private player: { writePcmChunk?: (p: Int16Array) => void; stopPcmPlayer?: () => void } | null = null;
@@ -34,36 +33,7 @@ export class SherpaTts implements ITts {
   get pauseMicWhileSpeaking(): boolean { return true; }
 }
 
-/** OpenAI 兼容 /audio/speech，返回音频二进制交由原生播放器播放 */
-export class ApiTts implements ITts {
-  private playing = false;
-
-  constructor(private readonly cfg: ApiEndpointConfig) {}
-
-  async enqueue(text: string): Promise<void> {
-    this.playing = true;
-    try {
-      const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/audio/speech`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          Authorization: `Bearer ${this.cfg.apiKey}`,
-          ...this.cfg.headers,
-        },
-        body: JSON.stringify({ model: this.cfg.model, input: text, voice: 'alloy' }),
-      });
-      if (!res.ok) throw new Error(`TTS API ${res.status}: ${await res.text()}`);
-      // 真实项目：把 arrayBuffer 写入临时文件，调用原生播放器播放；这里仅保留接口。
-      await res.arrayBuffer();
-    } finally {
-      this.playing = false;
-    }
-  }
-
-  async stop(): Promise<void> { this.playing = false; }
-
-  get pauseMicWhileSpeaking(): boolean { return true; }
-}
+/** 远程 TTS 已移到网关（GatewayTts），RN 侧不再直接调用远程 API */
 
 /** 系统 TTS（零成本）：仅用于验证闭环，不支持流式与音色控制 */
 export class SystemTts implements ITts {

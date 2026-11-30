@@ -150,9 +150,12 @@ export class VoiceSession {
 
     try {
       this.emit('llmStart');
+      if (!aiHandler && !llm) {
+        throw new Error('AI 网关未就绪：无法生成回复');
+      }
       const reply = aiHandler
         ? await this.runAiHandler(text, onToken, signal)
-        : await llm.generate(text, onToken, signal);
+        : await llm!.generate(text, onToken, signal);
       if (!this._sentenceFromHandler) {
         if (buffer.trim()) void tts.enqueue(buffer);
         if (reply && reply !== text) {
@@ -193,7 +196,8 @@ export class VoiceSession {
       history: this.history,
       signal,
       emit: (e: VoiceEvent) => this.listeners.forEach(cb => cb(e)),
-      callTool: async () => { throw new Error('callTool 未注入：请在创建会话时提供 ToolRegistry'); },
+      // 工具调用在网关执行；RN 侧不持有 ToolRegistry
+      callTool: async () => { throw new Error('工具由网关执行，此回调不应在 RN 侧触发'); },
       // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
       onSentence: (sentence: string) => {
         this._sentenceFromHandler = true;

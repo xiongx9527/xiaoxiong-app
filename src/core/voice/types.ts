@@ -130,7 +130,8 @@ export interface VoiceComponents {
   kws: IKws;
   vad: IVad;
   asr: IAsr;
-  llm: ILlm;
+  /** LLM 在网关侧；RN 侧不需要本地 LLM（保留可选以兼容无网关兜底） */
+  llm?: ILlm;
   tts: ITts;
   aiHandler?: AiHandler;
 }

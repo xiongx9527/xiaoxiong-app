@@ -30,12 +30,8 @@ export function createNodeJsAiHandler(): AiHandler | null {
       } else if (msg.type === 'ai.error') {
         off();
         reject(new Error(msg.error));
-      } else if (msg.type === 'tool.call') {
-        // Node.js 侧请求执行工具：结果通过 channel 回传
-        ctx.callTool(msg.name, msg.args)
-          .then(result => sendToNode({ type: 'tool.result', id, result }))
-          .catch(err => sendToNode({ type: 'ai.error', id, error: String(err) }));
       }
+      // 工具调用在网关内部执行（mcpService / toolService），不再桥接回 RN
     });
 
     ctx.signal.addEventListener('abort', () => {

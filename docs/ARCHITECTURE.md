@@ -41,13 +41,14 @@ IPC 只传几十字节的路径/URL,序列化开销可忽略;音频数据走 HTT
 
 ## 分层
 
-### RN 侧
+### RN 侧（只有原生能力 + UI + IPC）
 ```
-src/core/voice/adapters/   KWS/VAD/ASR/TTS 原生与 API 适配器
+src/core/voice/adapters/   KWS/VAD/ASR(本地) + GatewayTts(远程TTS桥接，URI回播放)
 src/core/session/          VoiceSession 状态机（音频编排 + IPC 收发）
-src/core/nodejs/           IPC runtime + AiHandler（文本↔网关桥接）
+src/core/nodejs/           IPC runtime + NodeJsAiHandler（文本↔网关桥接，唯一通信桥）
 src/ui/                    VoiceOrb / ChatCards / SettingsSheet / 主题
 ```
+> RN 侧不再有 ai/ skills/ tools/ mcp/ 业务目录，也没有 llmAdapters / ApiTts / ApiAsr —— 这些逻辑全在网关。
 
 ### 网关侧
 ```
