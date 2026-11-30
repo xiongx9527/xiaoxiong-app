@@ -13,6 +13,8 @@
 - **iOS / Android 双端**：React Native + 原生推理模块
 - **AI 逻辑可自定义**：Skill 路由 + function/tool calling + 可替换 AI Handler
 - **嵌入式 Node.js 编排**：`nodejs-mobile-react-native` 把 AI 逻辑/工具/Skill 放进设备内 Node.js 运行时（失败自动回退端侧）
+- **MCP + 远程 Skill**：支持 MCP 的 SSE / Streamable HTTP 两种协议，自动发现工具；Skill 从远程清单加载
+- **AI 引擎**：AgentScope TS（`@agentscope-ai/agentscope@^0.0.15`，当前最新稳定版），流式分离正文/思考，原生 function calling
 - **国际化 + 主题设置**：中文 / English、深色 / 浅色，偏好本地持久化
 
 ## 技术选型
@@ -42,6 +44,8 @@ src/
 │   └── factory.ts           # 按配置组装组件
 ├── i18n/                    # 国际化（zh-CN / en-US）
 ├── nodejs/                  # 嵌入式 Node.js 运行时桥接 + AiHandler
+├── mcp/                     # MCP 客户端（SSE / Streamable HTTP）+ 工具桥接
+├── skills/remote.ts         # 远程 Skill 清单加载
 └── ui/                      # VoiceOrb、ChatCards、SettingsSheet、主题
 nodejs-assets/nodejs-project/# Node.js 侧入口（AI 逻辑/工具/Skill）
 docs/

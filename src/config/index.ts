@@ -26,6 +26,16 @@ export interface AppConfig {
   asr: { backend: AsrBackend; api?: ApiEndpointConfig; sherpa?: { modelDir: string; modelType: string } };
   llm: { backend: LlmBackend; api?: ApiEndpointConfig; llama?: { modelFile: string; nCtx: number; nGpuLayers: number } };
   tts: { backend: TtsBackend; api?: ApiEndpointConfig; sherpa?: { modelDir: string; modelType: string } };
+  /** MCP 网关（model-proxy），支持 sse / streamable-http 两种传输；启用后自动发现工具 */
+  mcp?: {
+    enabled: boolean;
+    transport?: 'sse' | 'streamable-http';
+    url: string;
+    apiKey?: string;
+    only?: string[];
+  };
+  /** 远程 Skill 清单地址（返回 { skills: [...] }） */
+  remoteSkills?: { manifestUrl: string; headers?: Record<string, string>; refreshMs?: number };
   /** 是否打印调试日志 */
   debug: boolean;
 }
@@ -63,6 +73,8 @@ export const config: AppConfig = {
     api: injected.tts?.api,
     sherpa: injected.tts?.sherpa,
   },
+  mcp: injected.mcp,
+  remoteSkills: injected.remoteSkills,
   debug: injected.debug ?? false,
 };
 

@@ -6,6 +6,7 @@
 import type { AiHandler, ILlm } from '../voice/types';
 import { ToolRegistry } from './tools';
 import { SkillRouter } from './skills';
+import { getRemoteSkills, skillsToPromptAddon } from '../skills/remote';
 
 export interface HandlerDeps {
   llm: ILlm;
@@ -27,7 +28,10 @@ export function createAiHandler(deps: HandlerDeps): AiHandler {
     const toolPrompt = tools.toOpenAiTools().length
       ? `\n可用工具: ${JSON.stringify(tools.toOpenAiTools())}`
       : '';
-    return llm.generate(`${text}${toolPrompt}`, token => ctx.emit({
+    // 远程 Skill 指引注入（与 AgentScope Handler 一致，渐进披露）
+    const skillAddon = skillsToPromptAddon(getRemoteSkills());
+    const prompt = [skillAddon, text, toolPrompt].filter(Boolean).join('\n');
+    return llm.generate(prompt, token => ctx.emit({
       type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: token,
     }), ctx.signal);
   };

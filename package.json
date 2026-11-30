@@ -12,11 +12,13 @@
   "dependencies": {
     "react": "19.3.0",
     "react-native": "0.88.1",
+    "@agentscope-ai/agentscope": "^0.0.15",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@siteed/sherpa-onnx.rn": "latest",
     "llama.rn": "latest",
     "nodejs-mobile-react-native": "^0.8.0",
-    "react-native-voice-activator": "latest"
+    "react-native-voice-activator": "latest",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
