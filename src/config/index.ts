@@ -57,6 +57,12 @@ export interface AppConfig {
    * 关闭时只在 UI 文字显示；开启时慢提示/失败安抚都会经 TTS 播报。
    */
   voicePrompts?: boolean;
+  /**
+   * 慢提示最多重复几次（默认 2，即首播 + 2 次重复 = 3 次）。
+   * 0 = 只播一次；设很大可近似循环，但不建议无限循环（会吵）。
+   * 每次间隔 = slowPromptMs 对应阶段阈值。
+   */
+  slowPromptRepeat?: number;
   /** 内置定位/时间工具与 Skill（默认开启） */
   builtins?: { location?: boolean; time?: boolean };
   /** 是否打印调试日志 */
@@ -101,6 +107,7 @@ export const config: AppConfig = {
   streamTokens: injected.streamTokens ?? false,
   retryTimes: injected.retryTimes ?? 2,
   voicePrompts: injected.voicePrompts ?? true,
+  slowPromptRepeat: injected.slowPromptRepeat ?? 2,
   slowPromptMs: {
     asr: injected.slowPromptMs?.asr ?? 1500,
     llm: injected.slowPromptMs?.llm ?? 3000,

@@ -178,11 +178,19 @@ export class VoiceSession {
     });
   }
 
-  /** 启动一个"慢提示"定时器；阶段完成前调用返回的 clear 取消 */
+  /**
+   * 启动"慢提示"：每 ms 播一次，最多 (slowPromptRepeat+1) 次，阶段完成前 clear 取消。
+   * 有限重复避免长时间静默，又不会无限循环。
+   */
   private slowPrompt(key: string, ms: number | undefined, soundKey?: SootheSoundKey): () => void {
     if (!ms || ms <= 0) return () => undefined;
-    const timer = setTimeout(() => this.prompt(key, undefined, soundKey), ms);
-    return () => clearTimeout(timer);
+    const max = Math.max(0, config.slowPromptRepeat ?? 2);
+    let count = 0;
+    const timer = setInterval(() => {
+      this.prompt(key, undefined, soundKey);
+      if (count++ >= max) clearInterval(timer);
+    }, ms);
+    return () => clearInterval(timer);
   }
 
   private async handleUtterance(audio: Int16Array): Promise<void> {
