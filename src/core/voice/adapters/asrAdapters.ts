@@ -1,10 +1,13 @@
 /**
- * ASR 适配器（RN 侧，本地原生推理）。
- * 远程 ASR API 在网关实现（见 gateway/service/apiService），不在客户端。
+ * ASR 适配器（RN 侧）：本地 sherpa-onnx 推理 + 远程 API 直连。
+ *
+ * 远程 API 用服务自身的 token 鉴权（服务端验证），RN 直连即可，无需经网关代理：
+ * 少一跳 IPC、延迟更低；token 不是网关密钥，安全由远程 API 的 token 机制保证。
  */
 
 import { resolveModelPath } from '../modelPaths';
 import type { IAsr } from '../types';
+import type { ApiEndpointConfig } from '../../../config';
 
 export class SherpaAsr implements IAsr {
   private native: {
@@ -23,9 +26,7 @@ export class SherpaAsr implements IAsr {
     if (!this.native) {
       // 真实实现：
       // const { SherpaOnnx } = await import('@siteed/sherpa-onnx.rn');
-      // this.native = await SherpaOnnx.createRecognizer({
-      //   modelPath: this.modelDir, modelType, streaming: true, sampleRate: 16000,
-      // });
+      // this.native = await SherpaOnnx.createRecognizer({ modelPath, streaming: true, sampleRate: 16000 });
     }
     return this.native?.transcribe?.(audio) ?? '';
   }
@@ -35,4 +36,51 @@ export class SherpaAsr implements IAsr {
   }
 
   reset(): void { this.native?.reset?.(); }
+}
+
+/** 远程 ASR：RN 直连，token 由远程 API 验证 */
+export class ApiAsr implements IAsr {
+  constructor(private readonly cfg: ApiEndpointConfig) {}
+
+  async transcribe(audio: Int16Array): Promise<string> {
+    const wav = pcmToWav(audio, 16000);
+    const form = new FormData();
+    form.append('file', wav as unknown as Blob);
+    form.append('model', this.cfg.model);
+    const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/audio/transcriptions`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.cfg.apiKey}`,
+        ...this.cfg.headers,
+      },
+      body: form,
+    });
+    if (!res.ok) throw new Error(`ASR API ${res.status}: ${await res.text()}`);
+    return ((await res.json()) as { text?: string }).text ?? '';
+  }
+
+  reset(): void { /* 无状态 */ }
+}
+
+/** Int16 PCM → WAV（16kHz 单声道），data URI 避免额外文件 IO */
+function pcmToWav(pcm: Int16Array, sampleRate: number): string {
+  const header = 44;
+  const bytes = pcm.length * 2;
+  const buf = new ArrayBuffer(header + bytes);
+  const view = new DataView(buf);
+  const str = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  str(0, 'RIFF'); view.setUint32(4, 36 + bytes, true);
+  str(8, 'WAVE'); str(12, 'fmt '); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, bytes, true);
+  let off = 44;
+  for (let i = 0; i < pcm.length; i++, off += 2) view.setInt16(off, pcm[i], true);
+  const u8 = new Uint8Array(buf);
+  let bin = '';
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return `data:audio/wav;base64,${btoa(bin)}`;
 }

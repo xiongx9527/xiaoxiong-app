@@ -13,9 +13,9 @@ import { t } from './i18n';
 import { VoiceSession } from './session/VoiceSession';
 import { SherpaKws } from './voice/adapters/sherpaKws';
 import { SileroVad } from './voice/adapters/vad';
-import { SherpaAsr } from './voice/adapters/asrAdapters';
+import { ApiAsr, SherpaAsr } from './voice/adapters/asrAdapters';
 import { GatewayTts } from './voice/adapters/gatewayTts';
-import { SystemTts } from './voice/adapters/ttsAdapters';
+import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { startNodeRuntime } from './nodejs/runtime';
 import { createNodeJsAiHandler } from './nodejs/NodeJsAiHandler';
 import type { VoiceComponents } from './voice/types';
@@ -23,7 +23,11 @@ import type { VoiceComponents } from './voice/types';
 export interface BuiltVoice {
   session: VoiceSession;
   components: VoiceComponents;
+  /** 注入远程 TTS 的原生播放器（RN 直连 API 模式下播放合成的音频） */
+  setAudioPlayer: (play: (uri: string) => Promise<void>) => void;
 }
+
+let remoteTtsPlayer: ((uri: string) => Promise<void>) | null = null;
 
 export function buildVoiceSession(): BuiltVoice {
   const keywords = config.session.keywords.includes('__WAKE_WORD__')
@@ -36,11 +40,18 @@ export function buildVoiceSession(): BuiltVoice {
     threshold: config.session.kwsThreshold,
   });
   const vad = new SileroVad({ silenceMs: config.session.endpointSilenceMs });
-  const asr = new SherpaAsr(config.asr.sherpa?.modelType ?? 'zipformer', config.asr.sherpa?.modelDir);
-  // 远程 TTS 走网关（URL/文件路径回传，不塞 IPC）；端侧兜底用系统 TTS
-  const tts = config.tts.backend === 'api' || config.tts.backend === 'system'
-    ? new GatewayTts(() => null)
-    : new SystemTts();
+  // ASR/TTS 远程 API 由 RN 直连（token 是远程 API 自己验证的，服务端鉴权）
+  const asr = config.asr.backend === 'api' && config.asr.api
+    ? new ApiAsr(config.asr.api)
+    : new SherpaAsr(config.asr.sherpa?.modelType ?? 'zipformer', config.asr.sherpa?.modelDir);
+  const tts = config.tts.backend === 'api' && config.tts.api
+    ? new ApiTts(config.tts.api, async (uri) => {
+      if (!remoteTtsPlayer) throw new Error('远程 TTS 播放器未注入（调用 setAudioPlayer）');
+      await remoteTtsPlayer(uri);
+    })
+    : config.tts.backend === 'system'
+      ? new SystemTts()
+      : new SherpaTts(config.tts.sherpa?.modelType ?? 'vits', config.tts.sherpa?.modelDir);
 
   // AI Handler：嵌入式网关（nodejs-mobile）承载全部 AI 编排
   const nodeReady = startNodeRuntime();
@@ -52,7 +63,11 @@ export function buildVoiceSession(): BuiltVoice {
 
   const components: VoiceComponents = { kws, vad, asr, tts, aiHandler: aiHandler ?? undefined };
   const session = new VoiceSession(components, config.session);
-  return { session, components };
+  return {
+    session,
+    components,
+    setAudioPlayer: (play) => { remoteTtsPlayer = play; },
+  };
 }
 
 /** 把配置/远程 Skill 注入网关（网关侧负责 MCP 工具与 Skill 编排） */
