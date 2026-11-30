@@ -47,7 +47,7 @@ src/
 ├── mcp/                     # MCP 客户端（SSE / Streamable HTTP）+ 工具桥接
 ├── skills/remote.ts         # 远程 Skill 清单加载
 └── ui/                      # VoiceOrb、ChatCards、SettingsSheet、主题
-nodejs-assets/gateway/# Node.js 侧入口（AI 逻辑/工具/Skill）
+nodejs-assets/nodejs-project/# Node.js 侧入口（AI 逻辑/工具/Skill）
 gateway/                     # 嵌入式 Node.js 网关（AgentScope + 工具 + Skill + SQLite）
 docs/
 ├── ARCHITECTURE.md          # 架构与闭环时序

@@ -6,7 +6,7 @@
 RN 业务层 → sqliteBridge（通用接口，src/core/storage/sqliteBridge.ts）
               │ channel 消息 (db.init / db.set / db.get / db.history.*)
               ▼
-Node.js 侧 nodejs-assets/gateway/
+Node.js 侧 nodejs-assets/nodejs-project/
   index.js            入口与消息路由
   service/
     aiService.js      AI 编排
@@ -38,7 +38,7 @@ Node.js 侧 nodejs-assets/gateway/
 
 ## 驱动依赖
 
-`nodejs-assets/gateway/package.json`:
+`nodejs-assets/nodejs-project/package.json`:
 - `drizzle-orm@^0.45.4`
 - `better-sqlite3@^12.4.1`（需随 nodejs-assets 一起打包进 App 原生工程）
 

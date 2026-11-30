@@ -51,5 +51,11 @@
   },
   "engines": {
     "node": ">= 22.11.0"
+  },
+  "allowScripts": {
+    "@siteed/sherpa-onnx.rn@2.0.2": true,
+    "llama.rn@0.13.0-rc.12": true,
+    "nodejs-mobile-react-native@0.8.2": true,
+    "fsevents@2.3.3": true
   }
 }

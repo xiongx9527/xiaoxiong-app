@@ -8,7 +8,7 @@
 React Native (UI + 音频采集/播放，主线程 JS 上下文)
    │  IPC（nodejs-mobile channel，跨线程异步消息，非共享内存）
    ▼
-嵌入式 Node.js (nodejs-assets/gateway/index.js，独立 JS 线程/isolate)
+嵌入式 Node.js (nodejs-assets/nodejs-project/index.js，独立 JS 线程/isolate)
    │  AI 逻辑 / 工具调用 / Skill 路由
    ├── 云端 LLM API
    ├── 本地 GGUF（@ameva/runtime / zedoth）
@@ -21,10 +21,10 @@ React Native (UI + 音频采集/播放，主线程 JS 上下文)
 
 - `src/core/nodejs/runtime.ts` — 启动运行时、消息通道封装；动态 `require`，未安装原生模块时不影响启动
 - `src/core/nodejs/NodeJsAiHandler.ts` — 把 AiHandler 接口桥接到 Node.js（流式 token / 工具调用 / 中断）
-- `nodejs-assets/gateway/index.js` — Node.js 网关入口（只做组装与启动）
-- `nodejs-assets/gateway/controller/` — 通信层：协议解析、消息路由、错误封装
-- `nodejs-assets/gateway/service/` — AI 编排、持久化 adapter、本地 tools/skills
-- `nodejs-assets/gateway/orm/` — ORM/Mapper（Drizzle）+ drizzle 迁移
+- `nodejs-assets/nodejs-project/index.js` — Node.js 网关入口（只做组装与启动）
+- `nodejs-assets/nodejs-project/controller/` — 通信层：协议解析、消息路由、错误封装
+- `nodejs-assets/nodejs-project/service/` — AI 编排、持久化 adapter、本地 tools/skills
+- `nodejs-assets/nodejs-project/orm/` — ORM/Mapper（Drizzle）+ drizzle 迁移
 
 ## 接入流程
 
@@ -70,5 +70,5 @@ RN 主线程与嵌入式 Node.js 是**两个独立 JS 上下文**，不走共享
 ## 注意事项
 
 - `nodejs-mobile-react-native` 原生集成较重（iOS/Android 需额外配置），且与 RN 新版本的兼容性需在实机验证；本骨架通过动态加载 + 回退保证「没装也能跑」。
-- Node.js 侧脚本放在 `nodejs-assets/gateway/`，由原生构建打包进 App。
+- Node.js 侧脚本放在 `nodejs-assets/nodejs-project/`，由原生构建打包进 App。
 - 密钥不要写进 Node.js 脚本，应从 RN 侧通过消息注入或安全存储读取。

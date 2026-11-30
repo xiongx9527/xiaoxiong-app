@@ -44,7 +44,7 @@ function loadNode(): NodejsModule | null {
   return nodejs;
 }
 
-/** 启动嵌入式 Node.js，入口脚本在 nodejs-assets/gateway/index.js */
+/** 启动嵌入式 Node.js，入口脚本在 nodejs-assets/nodejs-project/index.js */
 export function startNodeRuntime(script = 'index.js'): boolean {
   const n = loadNode();
   if (!n) return false;

@@ -12,7 +12,7 @@ RN 主线程（原生能力 + UI）
 
 **原则**：
 - 原生能力（KWS/VAD/ASR/TTS 推理、麦克风、播放、音频会话）→ RN 侧 `src/core/voice/adapters`
-- 远程 API（LLM/ASR/TTS 云调用）、MCP、Skill/工具编排、持久化 → 网关 `nodejs-assets/gateway`
+- 远程 API（LLM/ASR/TTS 云调用）、MCP、Skill/工具编排、持久化 → 网关 `nodejs-assets/nodejs-project`
 - 两侧通过 IPC 消息通信，不共享内存，消息必须可序列化
 
 ## 完整闭环（边生成边合成）
@@ -56,7 +56,7 @@ src/ui/                    VoiceOrb / ChatCards / SettingsSheet / 主题
 
 ### 网关侧
 ```
-nodejs-assets/gateway/
+nodejs-assets/nodejs-project/
   index.js       入口组装
   controller/    IPC 协议/路由/错误封装
   service/       aiService(AgentScope) / apiService(远程API) / mcpService / tools / skills / dbService / dbAdapter
