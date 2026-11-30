@@ -11,7 +11,7 @@
 const i18n = require('../i18n');
 
 function createController({ channel, services }) {
-  const { aiService, mcpService, skillRouter, dbService, apiService } = services;
+  const { aiService, mcpService, skillRouter, dbService } = services;
   const aborts = new Map();
 
   const routes = {
@@ -41,15 +41,6 @@ function createController({ channel, services }) {
       if (cfg.llm) aiService.setLlmConfig(cfg.llm);
       if (cfg.mcp) return mcpService.connect(cfg.mcp);
       return undefined;
-    },
-    // 远程 ASR/TTS 在网关调用；音频不塞 IPC，只回 URL/文件路径
-    'api.asr': async (msg) => {
-      const text = await apiService.asrTranscribe(msg.audio, msg.config);
-      channel.send({ type: 'api.asr.result', id: msg.id, text });
-    },
-    'api.tts': async (msg) => {
-      const playing = await apiService.ttsSynthesize(msg.text, msg.config);
-      channel.send({ type: 'api.tts.result', id: msg.id, playing }); // { kind: 'url'|'file'|'base64', value }
     },
     'db.': (msg) => dbService.handle(msg),
   };

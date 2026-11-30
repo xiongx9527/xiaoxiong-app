@@ -14,7 +14,6 @@ import { VoiceSession } from './session/VoiceSession';
 import { SherpaKws } from './voice/adapters/sherpaKws';
 import { SileroVad } from './voice/adapters/vad';
 import { ApiAsr, SherpaAsr } from './voice/adapters/asrAdapters';
-import { GatewayTts } from './voice/adapters/gatewayTts';
 import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { startNodeRuntime } from './nodejs/runtime';
 import { createNodeJsAiHandler } from './nodejs/NodeJsAiHandler';

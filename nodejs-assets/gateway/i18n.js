@@ -23,13 +23,6 @@ const DICT = {
     'mcp.noUrl': 'MCP 未配置地址',
     'mcp.sdkMissing': 'AgentScope MCP SDK 不可用',
     'mcp.callFailed': 'MCP 工具调用失败',
-    'kws.missing': 'KWS 模块不可用（sherpa-onnx 未就绪）',
-    'kws.initFailed': 'KWS 初始化失败',
-    'asr.missing': 'ASR 模块不可用（sherpa-onnx 未就绪）',
-    'asr.failed': 'ASR 请求失败',
-    'api.noUrl': '远程 API 未配置地址',
-    'api.asrFailed': '远程 ASR 请求失败',
-    'api.ttsFailed': '远程 TTS 请求失败',
   },
   'en-US': {
     'ai.unknownType': 'Unknown message type: {type}',
@@ -48,13 +41,6 @@ const DICT = {
     'mcp.noUrl': 'MCP url is not configured',
     'mcp.sdkMissing': 'AgentScope MCP SDK unavailable',
     'mcp.callFailed': 'MCP tool call failed',
-    'kws.missing': 'KWS unavailable (sherpa-onnx not ready)',
-    'kws.initFailed': 'KWS initialization failed',
-    'asr.missing': 'ASR unavailable (sherpa-onnx not ready)',
-    'asr.failed': 'ASR request failed',
-    'api.noUrl': 'Remote API url is not configured',
-    'api.asrFailed': 'Remote ASR request failed',
-    'api.ttsFailed': 'Remote TTS request failed',
   },
 };
 

@@ -21,7 +21,6 @@ const { createToolService } = require('./service/tools');
 const { createSkillRouter, defaultLocalSkills } = require('./service/skills');
 const { createAiService } = require('./service/aiService');
 const { createDbService } = require('./service/dbService');
-const { createApiService } = require('./service/apiService');
 const { createController } = require('./controller');
 
 // 组装各层
@@ -31,10 +30,9 @@ const skillRouter = createSkillRouter(toolService);
 skillRouter.registerLocal(defaultLocalSkills(toolService));
 const aiService = createAiService({ skillRouter, toolService, mcpService });
 const dbService = createDbService({ db, channel });
-const apiService = createApiService({ channel });
 const controller = createController({
   channel,
-  services: { aiService, mcpService, skillRouter, dbService, apiService },
+  services: { aiService, mcpService, skillRouter, dbService },
 });
 
 // 启动
