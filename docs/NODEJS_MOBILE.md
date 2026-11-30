@@ -21,7 +21,10 @@ React Native (UI + 音频采集/播放，主线程 JS 上下文)
 
 - `src/core/nodejs/runtime.ts` — 启动运行时、消息通道封装；动态 `require`，未安装原生模块时不影响启动
 - `src/core/nodejs/NodeJsAiHandler.ts` — 把 AiHandler 接口桥接到 Node.js（流式 token / 工具调用 / 中断）
-- `nodejs-assets/gateway/index.js` — Node.js 侧入口，内置 Skill 示例与工具调用示例
+- `nodejs-assets/gateway/index.js` — Node.js 网关入口（只做组装与启动）
+- `nodejs-assets/gateway/controller/` — 通信层：协议解析、消息路由、错误封装
+- `nodejs-assets/gateway/service/` — AI 编排、持久化 adapter、本地 tools/skills
+- `nodejs-assets/gateway/orm/` — ORM/Mapper（Drizzle）+ drizzle 迁移
 
 ## 接入流程
 
@@ -49,6 +52,20 @@ RN 主线程与嵌入式 Node.js 是**两个独立 JS 上下文**，不走共享
 | Node → RN | `ai.done` / `ai.error` | 结束/错误 |
 | Node → RN | `tool.call` | 请求执行 RN 侧注册的工具 |
 | RN → Node | `tool.result` | 工具执行结果 |
+
+## 为什么用 IPC（channel）而不是 HTTP
+
+| 维度 | IPC（nodejs-mobile channel） | 本地 HTTP（如 localhost 起服务） |
+| --- | --- | --- |
+| 延迟 | 低（进程内队列，无网络栈/握手） | 较高（TCP + HTTP 解析） |
+| 依赖 | 随 nodejs-mobile 原生模块自带 | 需额外起 HTTP server、端口管理 |
+| 平台限制 | iOS/Android 由 nodejs-mobile 统一支持 | iOS 后台/沙箱端口访问更受限 |
+| 流式 | 逐条消息推送，天然支持 `ai.token` | 需 SSE / chunked，实现复杂 |
+| 调试 | 数据不可直接 curl，需打日志 | 可直接 curl / 抓包，调试直观 |
+| 跨进程 | 仅限本 App 内 RN ↔ Node | 可被同机其它进程访问（也是风险） |
+| 序列化 | 消息必须可序列化 | JSON over HTTP，同样受限 |
+
+结论：本场景是**同一 App 内两个 JS 上下文**通信，IPC 更轻、延迟更低、流式更自然，且无端口/防火墙问题；HTTP 的优势（可 curl 调试、跨进程）在这里用不上。若未来要把网关独立成设备上的单独进程/服务，再改为 HTTP + SSE 更合适。
 
 ## 注意事项
 
