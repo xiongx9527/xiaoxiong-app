@@ -1,29 +1,57 @@
 /**
- * Skill 路由（Node.js 网关侧，本地 Skill）。
- * 远程 Skill 由 RN 侧经 sysPrompt 注入（见 RN 侧 skills/remote.ts），不在这里。
- * 命中关键词后直接处理，不经过 LLM。
+ * Skill 路由（网关侧）：数据驱动，本地 + 远程 Skill，不硬编码具体工具名。
+ * 远程 Skill 由 RN 注入（app.skills），命中后经闭包 toolService 调用工具。
+ * 描述/关键词全部走 i18n。
  */
 
 'use strict';
 
-function createSkills(tools) {
-  return [
-    {
-      name: 'time',
-      description: '查询当前时间',
-      match: (t) => /几点|现在.*时间|今天.*号|星期几|what time|current time/i.test(t),
-      run: async (_t, id) => String(await tools.callTool('get_time', {}, id)),
-    },
-    {
-      name: 'weather',
-      description: '查询天气（经 RN 工具桥接）',
-      match: (t) => /天气|气温|weather/i.test(t),
-      run: async (t, id) => {
-        const r = await tools.callTool('mcp__get_weather', { text: t }, id);
+const { t } = require('../../i18n');
+
+function createSkillRouter(toolService) {
+  let skills = [];
+
+  function registerLocal(list) {
+    skills = skills.filter(s => s.source !== 'local').concat(
+      list.map(s => ({ ...s, source: 'local' })),
+    );
+  }
+
+  function registerRemote(list) {
+    const remote = (list ?? []).map(s => ({
+      name: `remote__${s.name}`,
+      description: s.description ?? s.name,
+      source: 'remote',
+      match: (text) => (s.keywords ?? []).some(k => String(text).includes(k)),
+      run: async (text) => {
+        const args = s.passthroughText === false ? {} : { text };
+        const r = await toolService.callTool(s.tool, args);
         return typeof r === 'string' ? r : JSON.stringify(r);
       },
-    },
-  ];
+    }));
+    skills = skills.filter(s => s.source !== 'remote').concat(remote);
+  }
+
+  async function dispatch(text) {
+    for (const skill of skills) {
+      if (!skill.match(text)) continue;
+      const reply = await skill.run(text);
+      if (reply) return reply;
+    }
+    return null;
+  }
+
+  return { registerLocal, registerRemote, dispatch, list: () => skills.map(s => ({ name: s.name, description: s.description, source: s.source })) };
 }
 
-module.exports = { createSkills };
+/** 默认本地 Skill（闭包持有 toolService） */
+function defaultLocalSkills(toolService) {
+  return [{
+    name: 'time',
+    description: t('skill.time'),
+    match: (text) => new RegExp(t('skill.timeMatch'), 'i').test(text),
+    run: async () => String(await toolService.callTool('get_time', {})),
+  }];
+}
+
+module.exports = { createSkillRouter, defaultLocalSkills };

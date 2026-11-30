@@ -10,12 +10,13 @@ const Database = require('better-sqlite3');
 const { drizzle } = require('drizzle-orm/better-sqlite3');
 const { migrate } = require('drizzle-orm/better-sqlite3/migrator');
 const schema = require('./schema');
+const { t } = require('../i18n');
 
 let db = null;
 
 function init(dbPath) {
   if (db) return db;
-  if (!dbPath) throw new Error('[orm] 缺少 dbPath（需 RN 注入 Documents/Files 下的绝对路径）');
+  if (!dbPath) throw new Error(t('orm.missingPath'));
   const sqlite = new Database(dbPath);
   sqlite.pragma('journal_mode = WAL');
   db = drizzle(sqlite, { schema });
@@ -24,7 +25,7 @@ function init(dbPath) {
 }
 
 function getDb() {
-  if (!db) throw new Error('[orm] 未初始化，请先 init(dbPath)');
+  if (!db) throw new Error(t('orm.notInit'));
   return db;
 }
 

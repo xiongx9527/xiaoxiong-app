@@ -21,6 +21,9 @@ export function createNodeJsAiHandler(): AiHandler | null {
         ctx.emit({
           type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: msg.token,
         });
+      } else if (msg.type === 'ai.sentence') {
+        // 网关已按句切分：立即交给会话层播报（边生成边合成）
+        ctx.onSentence?.(msg.text);
       } else if (msg.type === 'ai.done') {
         off();
         resolve(msg.text || full);

@@ -5,6 +5,7 @@
 
 import React from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
+import { t } from '../core/i18n';
 
 interface Props {
   phase: string;
@@ -12,16 +13,17 @@ interface Props {
   onLongPress?: () => void;
 }
 
-const LABEL: Record<string, string> = {
-  idle: '按住说话 / 点击唤醒',
-  wake: '已唤醒',
-  listening: '正在听…',
-  thinking: '思考中…',
-  speaking: '播报中（点击打断）',
+const LABEL_KEY: Record<string, string> = {
+  idle: 'btn.idle',
+  wake: 'btn.wake',
+  listening: 'btn.listening',
+  thinking: 'btn.thinking',
+  speaking: 'btn.speaking',
 };
 
 export function VoiceAgentButton({ phase, onPress, onLongPress }: Props) {
   const active = phase !== 'idle';
+  const label = t(LABEL_KEY[phase] ?? 'btn.idle');
   return (
     <Pressable
       style={[styles.button, active && styles.active]}
@@ -29,7 +31,7 @@ export function VoiceAgentButton({ phase, onPress, onLongPress }: Props) {
       onLongPress={onLongPress ?? onPress}
       accessibilityRole="button"
     >
-      <Text style={styles.text}>{LABEL[phase] ?? phase}</Text>
+      <Text style={styles.text}>{label}</Text>
     </Pressable>
   );
 }

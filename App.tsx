@@ -6,7 +6,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { buildVoiceSession } from './src/core/factory';
-import { hintFor, initLocale, onLocaleChange, t } from './src/core/i18n';
+import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
+import { setNodeLocale } from './src/core/nodejs/runtime';
 import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
@@ -22,28 +23,43 @@ function App() {
   const { tokens: c } = useTheme();
 
   useEffect(() => {
-    void Promise.all([initLocale(), initTheme()]).then(() => forceRender(n => n + 1));
-    const off = onLocaleChange(() => forceRender(n => n + 1));
-
-    const instance = buildVoiceSession();
-    built.current = instance;
-    instance.session.onEvent(e => {
-      setPhase(e.type === 'ttsEnd' ? 'idle' : e.type);
-      setEvents(prev => [...prev, e].slice(-30));
+    let disposed = false;
+    let instance: ReturnType<typeof buildVoiceSession> | null = null;
+    const off = onLocaleChange(() => {
+      forceRender(n => n + 1);
+      setNodeLocale(getLocale()); // 语言切换时同步
     });
 
-    // 真实项目：接入麦克风 16kHz 单声道 PCM 流（sherpa-onnx 的 PCM Live Stream 已做重采样）：
-    // const pcmStream = createPcmLiveStream({ sampleRate: 16000, channels: 1,
-    //   onData: pcm => instance.session.feedAudio(pcm) });
-    // pcmStream.start();
-    void instance.session.start().catch(err => {
-      setEvents(prev => [...prev, {
-        type: 'error', sessionId: instance.session.id,
-        timestamp: Date.now(), error: err as Error,
-      }]);
+    // 等偏好加载完成后再构建会话：唤醒词等配置依赖 i18n 的 locale
+    void Promise.all([initLocale(), initTheme()]).then(() => {
+      if (disposed) return;
+      forceRender(n => n + 1);
+      setNodeLocale(getLocale());
+
+      instance = buildVoiceSession();
+      built.current = instance;
+      instance.session.onEvent(e => {
+        setPhase(e.type === 'ttsEnd' ? 'idle' : e.type);
+        setEvents(prev => [...prev, e].slice(-30));
+      });
+
+      // 真实项目：接入麦克风 16kHz 单声道 PCM 流（sherpa-onnx 已做重采样）：
+      // const pcmStream = createPcmLiveStream({ sampleRate: 16000, channels: 1,
+      //   onData: pcm => instance.session.feedAudio(pcm) });
+      // pcmStream.start();
+      void instance.session.start().catch(err => {
+        setEvents(prev => [...prev, {
+          type: 'error', sessionId: instance!.session.id,
+          timestamp: Date.now(), error: err as Error,
+        }]);
+      });
     });
 
-    return () => { off(); void instance.session.stop(); };
+    return () => {
+      disposed = true;
+      off();
+      if (instance) void instance.session.stop();
+    };
   }, []);
 
   const state = useMemo(() => {

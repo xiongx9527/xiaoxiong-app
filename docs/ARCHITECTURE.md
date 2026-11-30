@@ -1,65 +1,63 @@
 # 架构设计
 
+## 职责边界（nodejs-mobile 全包编排）
+
+```
+RN 主线程（原生能力 + UI）
+  记忆体：麦克风 PCM 采集、KWS/VAD（本地原生推理）、TTS 播放、UI、音频会话
+  IPC channel ↓ ↑
+嵌入式 Node.js 网关（nodejs-mobile 独立 JS 线程）
+  纯 JS/TS 业务编排：AgentScope Agent + MCP + 本地/远程 Skill + 工具 + 远程 API + SQLite
+```
+
+**原则**：
+- 原生能力（KWS/VAD/ASR/TTS 推理、麦克风、播放、音频会话）→ RN 侧 `src/core/voice/adapters`
+- 远程 API（LLM/ASR/TTS 云调用）、MCP、Skill/工具编排、持久化 → 网关 `nodejs-assets/gateway`
+- 两侧通过 IPC 消息通信，不共享内存，消息必须可序列化
+
+## 完整闭环（边生成边合成）
+
+```
+[KWS 唤醒] → [VAD 切段] → [ASR]
+                            ↓ 文本经 IPC ai.request
+                   网关 AgentScope Agent
+                            │ 流式 token
+                            ├─ ai.token → RN 更新 UI
+                            └─ ai.sentence（网关按句切分）→ RN 立即调原生 TTS 合成播放
+                            ↓
+                   [TTS 播报] → 结束 → 回到待唤醒；播报中说话 → barge-in
+```
+
+**关键：切句在网关**（与 LLM 生成紧耦合），**合成/播放在 RN**（原生 TTS）。网关每生成一句就发 `ai.sentence`,RN 收到即播,无需攒完整回复——这就是"边生成边合成/播报"。
+
+## 远程 API 的性能约束
+
+远程 TTS 音频**不通过 IPC 回传 base64**（消息体积 ×1.33、跨线程拷贝、内存峰值高、低端 Android OOM 风险）。网关 `apiService.ttsSynthesize` 返回：
+- `kind:'url'`：服务端音频 URL,RN 直接 HTTP 流式播放（推荐,首响低）
+- `kind:'file'`：写共享目录,IPC 只传路径（零拷贝、可离线）
+- `kind:'base64'`：兜底短音频（限长,避免大消息）
+
+IPC 只传几十字节的路径/URL,序列化开销可忽略;音频数据走 HTTP/文件,不占 IPC 带宽。
+
 ## 分层
 
+### RN 侧
 ```
-UI (App.tsx / ui/*)
-  ↓ 只依赖 VoiceSession 事件与按钮
-Session 编排层 (core/session/VoiceSession.ts)
-  ↓ 状态机：idle → wake → listening → thinking → speaking → idle
-AI 扩展层 (core/ai/*)
-  ↓ Skill 路由 → 工具调用 → LLM
-统一接口层 (core/voice/types.ts)
-  ↓ IKws / IVad / IAsr / ILlm / ITts
-适配层 (core/voice/adapters/*)
-  ↓ 原生模块或 HTTP API
-sherpa-onnx / llama.rn / 云 API
+src/core/voice/adapters/   KWS/VAD/ASR/TTS 原生与 API 适配器
+src/core/session/          VoiceSession 状态机（音频编排 + IPC 收发）
+src/core/nodejs/           IPC runtime + AiHandler（文本↔网关桥接）
+src/ui/                    VoiceOrb / ChatCards / SettingsSheet / 主题
 ```
 
-**关键原则**：业务逻辑（Session / AI / UI）只依赖 `types.ts` 的接口。原生包 API 变化时只改 `adapters/`。
-
-## 闭环时序
-
+### 网关侧
 ```
-麦克风 16kHz 单声道 PCM
-   │
-   ├─→ KWS（常驻）──命中唤醒词──→ emit('wake')
-   │
-   └─→ VAD（唤醒后）──语音结束──→ ASR.transcribe()
-                                      │
-                                      ↓ emit('asrFinal')
-                              AiHandler / Skill / Tool
-                                      │
-                                      ↓ LLM 流式 onToken
-                              按句切分 splitIntoSentences()
-                                      │
-                                      ↓ TTS.enqueue() 队列播放
-                                  emit('ttsStart')
-                                      │
-            播放期间用户说话 ──→ interrupt() ──→ emit('bargeIn')
-                                      │
-                              播放结束 notifySpeechDone()
+nodejs-assets/gateway/
+  index.js       入口组装
+  controller/    IPC 协议/路由/错误封装
+  service/       aiService(AgentScope) / apiService(远程API) / mcpService / tools / skills / dbService / dbAdapter
+  orm/           Drizzle ORM：client / schema / mapper / drizzle 迁移
 ```
 
-## 打断（barge-in）
+## 为什么 MCP 用 AgentScope
 
-- `VoiceSession.interrupt()` 同时做三件事：`AbortController.abort()` 停 LLM、`tts.stop()` 停播报、切回 idle。
-- 播报期间 `pauseMicWhileSpeaking = true` 时暂停音频馈入，避免把 TTS 合成语音识别成唤醒词或用户语音。
-- 播报结束由播放器回调 `notifySpeechDone()` 恢复麦克风。
-
-## 可组合流水线
-
-不锁死唯一链路，支持：
-
-| 场景 | 链路 |
-| --- | --- |
-| 完整助手 | KWS → VAD → ASR → LLM → TTS |
-| 按键说话 | 跳过 KWS，直接 ASR → LLM → TTS |
-| 实时字幕 | 只走 ASR |
-| 指令回馈 | KWS → 固定 TTS，不经过 LLM |
-
-对应入口：`session.pushToTalk()`、`session.feedAudio()`、替换 `aiHandler`。
-
-## 为什么不用 RunAnywhere
-
-自定义许可证：融资 < $1M 且年收入 < $1M 才免费，超过需商用许可；生产模式需 API Key 并开启用量跟踪计费。与“除 ASR/LLM/TTS 外零费用”冲突，故排除。
+`HTTPMCPClient` 原生支持 `sse` / `streamable-http` 双协议,session 由 SDK 管理。网关 `mcpService` 额外做定时探活（`listTools`）+ 失效重连（close+connect），应对服务端重启导致 session 丢失。工具通过 `Toolkit.registerMCPClient` 注册,供 Agent function calling 使用。

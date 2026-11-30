@@ -29,9 +29,12 @@ export interface AppConfig {
   /** MCP 网关（model-proxy），支持 sse / streamable-http 两种传输；启用后自动发现工具 */
   mcp?: {
     enabled: boolean;
+    name?: string;
     transport?: 'sse' | 'streamable-http';
     url: string;
     apiKey?: string;
+    headers?: Record<string, string>;
+    keepAliveMs?: number;
     only?: string[];
   };
   /** 远程 Skill 清单地址（返回 { skills: [...] }） */

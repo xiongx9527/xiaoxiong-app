@@ -39,7 +39,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 style={[styles.chip, { borderColor: tokens.border, backgroundColor: locale === l ? tokens.accent : 'transparent' }]}
               >
                 <Text style={{ color: locale === l ? '#fff' : tokens.textDim }}>
-                  {l === 'zh-CN' ? '中文' : 'English'}
+                  {l === 'zh-CN' ? t('settings.langZh') : t('settings.langEn')}
                 </Text>
               </TouchableOpacity>
             ))}

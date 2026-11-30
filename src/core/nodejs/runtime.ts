@@ -12,7 +12,10 @@ export type NodeMessage =
   | { type: 'ai.done'; id: string; text: string }
   | { type: 'ai.error'; id: string; error: string }
   | { type: 'tool.call'; id: string; name: string; args: Record<string, unknown> }
-  | { type: 'tool.result'; id: string; result: unknown };
+  | { type: 'tool.result'; id: string; result: unknown }
+  | { type: 'ai.sentence'; id: string; text: string }
+  | { type: 'app.locale'; locale: string }
+  | { type: 'app.skills'; skills: Array<{ name: string; description?: string; keywords: string[]; tool: string; passthroughText?: boolean }> };
 
 type Channel = {
   addListener(event: 'message', cb: (msg: NodeMessage) => void): void;
@@ -63,4 +66,16 @@ export function onNodeMessage(cb: (msg: NodeMessage) => void): () => void {
 
 export function sendToNode(msg: NodeMessage): void {
   loadNode()?.channel.send(msg);
+}
+
+/** 把 RN 当前语言注入网关（网关侧文案/关键词随之切换） */
+export function setNodeLocale(locale: string): void {
+  sendToNode({ type: 'app.locale', locale });
+}
+
+/** 把远程 Skill 清单注入网关（网关侧 SkillRouter 数据驱动，不硬编码） */
+export function setNodeSkills(skills: Array<{
+  name: string; description?: string; keywords: string[]; tool: string; passthroughText?: boolean;
+}>): void {
+  sendToNode({ type: 'app.skills', skills });
 }

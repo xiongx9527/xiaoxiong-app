@@ -30,6 +30,7 @@ export class VoiceSession {
   private paused = false;
   private disposed = false;
   private offAudioInterrupt: (() => void) | null = null;
+  private _sentenceFromHandler = false;
 
   constructor(
     private readonly components: VoiceComponents,
@@ -140,7 +141,8 @@ export class VoiceSession {
     const onToken = (token: string) => {
       buffer += token;
       this.emit('llmDelta', token);
-      if (!this.config.splitSentences) return;
+      // 网关已按句回调时，不再在 RN 侧攒句，避免重复 TTS
+      if (!this.config.splitSentences || this._sentenceFromHandler) return;
       const { ready, remaining } = splitIntoSentences(buffer);
       for (const sentence of ready) void tts.enqueue(sentence);
       buffer = remaining;
@@ -151,11 +153,13 @@ export class VoiceSession {
       const reply = aiHandler
         ? await this.runAiHandler(text, onToken, signal)
         : await llm.generate(text, onToken, signal);
-      if (buffer.trim()) void tts.enqueue(buffer);
-      if (reply && reply !== text) {
-        // AiHandler 可能直接返回完整文本（非流式），补发一次
-        this.emit('llmDelta', reply);
-        void tts.enqueue(reply);
+      if (!this._sentenceFromHandler) {
+        if (buffer.trim()) void tts.enqueue(buffer);
+        if (reply && reply !== text) {
+          // 无句回调兜底：AiHandler 返回完整文本时补发一次
+          this.emit('llmDelta', reply);
+          void tts.enqueue(reply);
+        }
       }
       this.emit('llmDone', reply);
       this.history.push({ role: 'assistant', content: reply });
@@ -190,7 +194,13 @@ export class VoiceSession {
       signal,
       emit: (e: VoiceEvent) => this.listeners.forEach(cb => cb(e)),
       callTool: async () => { throw new Error('callTool 未注入：请在创建会话时提供 ToolRegistry'); },
+      // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
+      onSentence: (sentence: string) => {
+        this._sentenceFromHandler = true;
+        void this.components.tts.enqueue(sentence);
+      },
     };
+    this._sentenceFromHandler = false;
 
     const result = handler(text, ctx);
     if (Symbol.asyncIterator in Object(result)) {

@@ -1,33 +1,42 @@
 /**
  * 嵌入式 Node.js 网关入口（nodejs-mobile）。
  *
- * 分层：
- *   index.js              入口：只做组装与启动
- *   controller/           通信层：协议解析、消息路由、错误封装
- *   service/              AI 编排、持久化 adapter、本地 tools/skills
- *   orm/                  ORM / Mapper（Drizzle）
- *   orm/drizzle/          迁移文件
+ * 职责边界：
+ *   RN 侧：KWS/VAD/ASR/TTS 原生推理 + 音频 I/O + UI，把识别文本发网关
+ *   网关：AgentScope Agent + MCP + 本地/远程 Skill + 工具 + SQLite（纯 JS/TS 编排）
  *
- * 与 RN 通过 nodejs-mobile channel 做 IPC（ai.* / db.* / tool.* 消息）。
+ * 分层：
+ *   index.js       入口：组装与启动
+ *   controller/    IPC 协议解析/路由/错误封装
+ *   service/       AI 编排、MCP、工具、Skill、持久化
+ *   orm/           Drizzle ORM/Mapper + drizzle 迁移
  */
 
 'use strict';
 
 const channel = require('nodejs-mobile-react-native').channel;
 const db = require('./service/dbAdapter');
-const tools = require('./service/tools');
-const { createSkills } = require('./service/skills');
+const { createMcpService } = require('./service/mcpService');
+const { createToolService } = require('./service/tools');
+const { createSkillRouter, defaultLocalSkills } = require('./service/skills');
 const { createAiService } = require('./service/aiService');
 const { createDbService } = require('./service/dbService');
+const { createApiService } = require('./service/apiService');
 const { createController } = require('./controller');
 
 // 组装各层
-const skills = createSkills(tools);
-const aiService = createAiService({ skills, channel });
+const mcpService = createMcpService({ channel });
+const toolService = createToolService({ mcpService });
+const skillRouter = createSkillRouter(toolService);
+skillRouter.registerLocal(defaultLocalSkills(toolService));
+const aiService = createAiService({ skillRouter, toolService, mcpService });
 const dbService = createDbService({ db, channel });
-const controller = createController({ channel, aiService, dbService, toolService: tools });
+const apiService = createApiService({ channel });
+const controller = createController({
+  channel,
+  services: { aiService, mcpService, skillRouter, dbService, apiService },
+});
 
-// 启动：绑定 channel 监听
+// 启动
 controller.bind();
-
 channel.send({ type: 'ai.done', id: 'boot', text: 'gateway ready' });

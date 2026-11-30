@@ -1,6 +1,7 @@
 import React from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { VoiceEvent } from '../core/voice/types';
+import { t } from '../core/i18n';
 
 interface Props {
   phase: string;
@@ -11,7 +12,7 @@ export function StatusPanel({ phase, events }: Props) {
   const recent = events.slice(-8).reverse();
   return (
     <View style={styles.card}>
-      <Text style={styles.title}>状态: {phase}</Text>
+      <Text style={styles.title}>{t('status.label')}: {phase}</Text>
       <ScrollView style={styles.log}>
         {recent.map((e, i) => (
           <Text key={`${e.timestamp}-${i}`} style={styles.line}>

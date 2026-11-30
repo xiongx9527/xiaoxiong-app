@@ -98,6 +98,8 @@ export interface AiContext {
   signal: AbortSignal;
   emit: (event: VoiceEvent) => void;
   callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+  /** 网关按句回调：收到即播，实现边生成边合成（可选，不提供则由会话层攒句） */
+  onSentence?: (sentence: string) => void;
 }
 
 export interface VoiceSessionConfig {
@@ -115,7 +117,8 @@ export interface VoiceSessionConfig {
 }
 
 export const DEFAULT_SESSION_CONFIG: VoiceSessionConfig = {
-  keywords: ['你好小熊'],
+  // 唤醒词由 config 层按 locale 注入（i18n），这里只放占位标识
+  keywords: ['__WAKE_WORD__'],
   kwsThreshold: 0.8,
   endpointSilenceMs: 700,
   streamingAsr: true,

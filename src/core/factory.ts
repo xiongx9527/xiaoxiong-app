@@ -4,6 +4,7 @@
  */
 
 import { config } from '../config';
+import { t } from './i18n';
 import { VoiceSession } from './session/VoiceSession';
 import { SherpaKws } from './voice/adapters/sherpaKws';
 import { SileroVad } from './voice/adapters/vad';
@@ -31,8 +32,11 @@ export interface BuiltVoice {
 }
 
 export function buildVoiceSession(): BuiltVoice {
+  const keywords = config.session.keywords.includes('__WAKE_WORD__')
+    ? [t('kws.keyword')]
+    : config.session.keywords;
   const kws = new SherpaKws({
-    keywords: config.session.keywords,
+    keywords,
     threshold: config.session.kwsThreshold,
   });
   const vad = new SileroVad({ silenceMs: config.session.endpointSilenceMs });
@@ -85,9 +89,13 @@ export async function initRemoteCapabilities(
   if (config.mcp?.enabled && config.mcp.url) {
     try {
       const client = new McpClient({
+        name: config.mcp.name ?? 'xiaoxiong-mcp',
         url: config.mcp.url,
-        transport: config.mcp.transport ?? 'sse',
-        apiKey: config.mcp.apiKey,
+        transport: config.mcp.transport ?? 'streamable-http',
+        headers: config.mcp.headers ?? (config.mcp.apiKey
+          ? { Authorization: `Bearer ${config.mcp.apiKey}` } : undefined),
+        keepAliveMs: config.mcp.keepAliveMs ?? 30000,
+        debug: config.debug,
       });
       await client.connect();
       const loaded = await registerMcpTools(client, tools, { only: config.mcp.only });

@@ -1,39 +1,32 @@
 /**
- * 本地工具集（Node.js 网关侧）。
- * 与 RN 侧 ToolRegistry 通过 tool.call / tool.result 消息桥接。
- * 新增工具：在 tools/ 下加文件并在此登记。
+ * 工具服务（网关侧，全包）：本地工具 + MCP 工具统一入口。
+ * 不再桥接 RN —— RN 只发文本，工具调用全部在 nodejs-mobile 网关内完成。
  */
 
 'use strict';
 
-const channel = require('nodejs-mobile-react-native').channel;
+const { t } = require('../../i18n');
 
-/** 调用 RN 侧已注册的工具（本地或 MCP），等待 tool.result */
-function callRemoteTool(id, name, args) {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      channel.removeListener?.('message', onMessage);
-      reject(new Error(`工具 ${name} 调用超时`));
-    }, 15000);
-    function onMessage(msg) {
-      if (!msg || msg.type !== 'tool.result' || msg.id !== id) return;
-      clearTimeout(timeout);
-      channel.removeListener?.('message', onMessage);
-      resolve(msg.result);
+function createToolService({ mcpService }) {
+  // 本地工具（设备内执行）
+  const local = {
+    get_time: () => new Date().toISOString(),
+  };
+
+  async function callTool(name, args) {
+    // mcp__ 前缀 → MCP 工具；否则本地工具
+    if (typeof name === 'string' && name.startsWith('mcp__')) {
+      return mcpService.callTool(name.slice(5), args);
     }
-    channel.addListener('message', onMessage);
-    channel.send({ type: 'tool.call', id, name, args });
-  });
+    if (local[name]) return local[name](args);
+    throw new Error(t('tool.notFound', { name }));
+  }
+
+  function listLocal() {
+    return Object.keys(local).map(name => ({ name, source: 'local' }));
+  }
+
+  return { callTool, listLocal, local };
 }
 
-/** 内置示例工具：当前时间（RN 侧未注册时本地兜底） */
-const localTools = {
-  get_time: () => new Date().toISOString(),
-};
-
-async function callTool(name, args, id) {
-  if (localTools[name]) return localTools[name](args);
-  return callRemoteTool(id, name, args);
-}
-
-module.exports = { callTool, localTools };
+module.exports = { createToolService };
