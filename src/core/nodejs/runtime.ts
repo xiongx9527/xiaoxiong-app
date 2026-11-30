@@ -7,7 +7,7 @@
  */
 
 export type NodeMessage =
-  | { type: 'ai.request'; id: string; text: string; history?: unknown[]; tools?: unknown[] }
+  | { type: 'ai.request'; id: string; text: string; history?: unknown[]; tools?: unknown[]; streamTokens?: boolean }
   | { type: 'ai.token'; id: string; token: string }
   | { type: 'ai.done'; id: string; text: string }
   | { type: 'ai.error'; id: string; error: string }

@@ -4,6 +4,7 @@
  */
 
 import type { AiHandler } from '../voice/types';
+import { config } from '../../config';
 import { isNodeRuntimeReady, onNodeMessage, sendToNode, type NodeMessage } from './runtime';
 
 let seq = 0;
@@ -17,6 +18,7 @@ export function createNodeJsAiHandler(): AiHandler | null {
     const off = onNodeMessage((msg: NodeMessage) => {
       if ('id' in msg && msg.id !== id) return;
       if (msg.type === 'ai.token') {
+        if (!config.streamTokens) return; // 默认按句订阅，忽略逐字消息
         full += msg.token;
         ctx.emit({
           type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: msg.token,
@@ -39,6 +41,9 @@ export function createNodeJsAiHandler(): AiHandler | null {
       reject(new DOMException('Aborted', 'AbortError'));
     }, { once: true });
 
-    sendToNode({ type: 'ai.request', id, text, history: ctx.history });
+    sendToNode({
+      type: 'ai.request', id, text, history: ctx.history,
+      streamTokens: config.streamTokens === true,
+    });
   });
 }

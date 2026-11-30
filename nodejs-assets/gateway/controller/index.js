@@ -19,9 +19,11 @@ function createController({ channel, services }) {
       const id = msg.id;
       const abort = { aborted: false };
       aborts.set(id, abort);
+      // 性能优先：逐字 token 默认不发，只在显式开启时下发（按句 ai.sentence 始终发）
+      const wantTokens = msg.streamTokens === true;
       const full = await aiService.reply(
         String(msg.text || ''),
-        (token) => channel.send({ type: 'ai.token', id, token }),
+        wantTokens ? (token) => channel.send({ type: 'ai.token', id, token }) : () => {},
         abort,
         // 按句回调：RN 收到即调原生 TTS 合成播放，实现"边生成边合成/播报"
         (sentence) => channel.send({ type: 'ai.sentence', id, text: sentence }),

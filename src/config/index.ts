@@ -39,6 +39,12 @@ export interface AppConfig {
   };
   /** 远程 Skill 清单地址（返回 { skills: [...] }） */
   remoteSkills?: { baseUrl: string; apiKey?: string; retryCount?: number; refreshMs?: number };
+  /**
+   * 是否逐字下发 ai.token（默认 false，按性能优先）。
+   * 关闭时网关只发 ai.sentence（按句，频率低），RN 收到即 TTS；
+   * 开启时额外发 ai.token 供逐字动画/调试，IPC 消息数显著增加。
+   */
+  streamTokens?: boolean;
   /** 内置定位/时间工具与 Skill（默认开启） */
   builtins?: { location?: boolean; time?: boolean };
   /** 是否打印调试日志 */
@@ -80,6 +86,7 @@ export const config: AppConfig = {
   },
   mcp: injected.mcp,
   remoteSkills: injected.remoteSkills,
+  streamTokens: injected.streamTokens ?? false,
   builtins: injected.builtins ?? { location: true, time: true },
   debug: injected.debug ?? false,
 };
