@@ -1,0 +1,74 @@
+/**
+ * 应用配置。
+ *
+ * 原则：所有可能含密钥的内容都从环境变量/构建时注入，禁止硬编码进仓库。
+ * 方案允许 ASR / LLM / TTS 走 API，因此这里给出三类 API 的统一配置结构。
+ */
+
+import { Platform } from 'react-native';
+import type { VoiceSessionConfig } from '../core/voice/types';
+import { DEFAULT_SESSION_CONFIG } from '../core/voice/types';
+
+export type AsrBackend = 'sherpa' | 'api' | 'whisper.rn';
+export type LlmBackend = 'llama.rn' | 'api';
+export type TtsBackend = 'sherpa' | 'api' | 'system';
+
+export interface ApiEndpointConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  /** 额外请求头，如组织 ID */
+  headers?: Record<string, string>;
+}
+
+export interface AppConfig {
+  session: VoiceSessionConfig;
+  asr: { backend: AsrBackend; api?: ApiEndpointConfig; sherpa?: { modelDir: string; modelType: string } };
+  llm: { backend: LlmBackend; api?: ApiEndpointConfig; llama?: { modelFile: string; nCtx: number; nGpuLayers: number } };
+  tts: { backend: TtsBackend; api?: ApiEndpointConfig; sherpa?: { modelDir: string; modelType: string } };
+  /** 是否打印调试日志 */
+  debug: boolean;
+}
+
+/**
+ * 从全局注入的 __APP_CONFIG__ 读取配置；没有则使用默认端侧配置。
+ * 构建/运行时可用 Babel 插件或原生桥接注入，避免把密钥写进代码。
+ */
+declare const __APP_CONFIG__: Partial<AppConfig> | undefined;
+
+function injectedConfig(): Partial<AppConfig> {
+  try {
+    return typeof __APP_CONFIG__ !== 'undefined' ? __APP_CONFIG__ : {};
+  } catch {
+    return {};
+  }
+}
+
+const injected = injectedConfig();
+
+export const config: AppConfig = {
+  session: { ...DEFAULT_SESSION_CONFIG, ...(injected.session ?? {}) },
+  asr: {
+    backend: injected.asr?.backend ?? 'sherpa',
+    api: injected.asr?.api,
+    sherpa: injected.asr?.sherpa,
+  },
+  llm: {
+    backend: injected.llm?.backend ?? 'llama.rn',
+    api: injected.llm?.api,
+    llama: injected.llm?.llama,
+  },
+  tts: {
+    backend: injected.tts?.backend ?? 'sherpa',
+    api: injected.tts?.api,
+    sherpa: injected.tts?.sherpa,
+  },
+  debug: injected.debug ?? false,
+};
+
+/** 模型根目录：Android 用 assets/ 或 Files，iOS 用 Documents */
+export function modelRoot(): string {
+  return Platform.OS === 'ios'
+    ? 'Documents'
+    : 'file:///android_asset/models';
+}

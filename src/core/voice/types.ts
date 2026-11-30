@@ -1,0 +1,133 @@
+/**
+ * 语音闭环统一类型定义。
+ *
+ * 设计目标：业务层只依赖这里的接口，不直接依赖 sherpa-onnx / llama.rn / 云厂商 SDK。
+ * 更换底层实现时只需替换 adapters 目录下的适配器，业务代码不动。
+ */
+
+export type PlatformOS = 'ios' | 'android' | 'web';
+
+/** 语音流水线事件类型 */
+export type VoiceEventType =
+  | 'idle'
+  | 'wake' // KWS 命中
+  | 'listening' // 开始采集用户语音
+  | 'speechStart' // VAD 检测到语音开始
+  | 'speechEnd' // VAD 检测到语音结束
+  | 'asrPartial' // ASR 中间结果
+  | 'asrFinal' // ASR 最终结果
+  | 'llmStart' // LLM 开始生成
+  | 'llmDelta' // LLM 流式增量
+  | 'llmDone' // LLM 生成结束
+  | 'ttsStart' // TTS 开始播报
+  | 'ttsEnd' // TTS 播报结束
+  | 'bargeIn' // 用户打断
+  | 'error';
+
+export interface VoiceEvent {
+  type: VoiceEventType;
+  sessionId: string;
+  timestamp: number;
+  text?: string;
+  error?: Error;
+  metadata?: Record<string, unknown>;
+}
+
+export type VoiceEventListener = (event: VoiceEvent) => void;
+
+/** 唤醒词检测适配器 */
+export interface IKws {
+  /** 开始常驻监听；命中选择通过 onKeywordDetected 回调 */
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  feedAudio(pcm: Int16Array): void;
+  onKeywordDetected(cb: (keyword: string) => void): void;
+  readonly running: boolean;
+}
+
+/** 语音活动检测适配器 */
+export interface IVad {
+  start(): Promise<void>;
+  stop(): Promise<void>;
+  feedAudio(pcm: Int16Array): void;
+  onSpeechStart(cb: () => void): void;
+  onSpeechEnd(cb: (segment: Int16Array) => void): void;
+}
+
+/** 语音识别适配器（端侧或 API） */
+export interface IAsr {
+  transcribe(audio: Int16Array): Promise<string>;
+  /** 支持流式的实现可覆写；返回中间文本 */
+  feedStreaming?(pcm: Int16Array): string | undefined;
+  reset(): void;
+}
+
+/** 大模型适配器（端侧 GGUF 或 API） */
+export interface ILlm {
+  /**
+   * 流式生成。每产生一段文本调用 onToken。
+   * 返回完整文本。
+   */
+  generate(
+    prompt: string,
+    onToken: (token: string) => void,
+    signal?: AbortSignal,
+  ): Promise<string>;
+  abort(): void;
+}
+
+/** 语音合成适配器（端侧或 API） */
+export interface ITts {
+  /** 把一段文本加入播报队列；返回该段播报完成的 Promise */
+  enqueue(text: string): Promise<void>;
+  /** 暂停/停止当前播报（打断时调用） */
+  stop(): Promise<void>;
+  /** 播报期间是否应由会话层暂停 KWS/ASR 音频馈入（避免自唤醒） */
+  readonly pauseMicWhileSpeaking: boolean;
+}
+
+/** AI 处理器签名：可插入自定义逻辑、工具调用、Skill 路由 */
+export type AiHandler = (
+  text: string,
+  ctx: AiContext,
+) => Promise<string> | AsyncGenerator<string, string, unknown>;
+
+export interface AiContext {
+  sessionId: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  signal: AbortSignal;
+  emit: (event: VoiceEvent) => void;
+  callTool: (name: string, args: Record<string, unknown>) => Promise<unknown>;
+}
+
+export interface VoiceSessionConfig {
+  /** 唤醒词；为空则跳过 KWS（push-to-talk 模式） */
+  keywords: string[];
+  kwsThreshold: number;
+  /** 端点检测静音时长（毫秒） */
+  endpointSilenceMs: number;
+  /** 是否流式 ASR（影响首响延迟） */
+  streamingAsr: boolean;
+  /** 是否在播报时暂停麦克风（一般应为 true） */
+  pauseMicWhileSpeaking: boolean;
+  /** LLM 输出按句切分后送入 TTS，降低首响 */
+  splitSentences: boolean;
+}
+
+export const DEFAULT_SESSION_CONFIG: VoiceSessionConfig = {
+  keywords: ['你好小熊'],
+  kwsThreshold: 0.8,
+  endpointSilenceMs: 700,
+  streamingAsr: true,
+  pauseMicWhileSpeaking: true,
+  splitSentences: true,
+};
+
+export interface VoiceComponents {
+  kws: IKws;
+  vad: IVad;
+  asr: IAsr;
+  llm: ILlm;
+  tts: ITts;
+  aiHandler?: AiHandler;
+}
