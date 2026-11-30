@@ -12,6 +12,7 @@ import type {
   AiContext,
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
+import { t } from '../i18n';
 import { splitIntoSentences } from '../voice/modelPaths';
 import {
   configureAudioSession,
@@ -151,7 +152,7 @@ export class VoiceSession {
     try {
       this.emit('llmStart');
       if (!aiHandler && !llm) {
-        throw new Error('AI 网关未就绪：无法生成回复');
+        throw new Error(t('error.gatewayNotReady'));
       }
       const reply = aiHandler
         ? await this.runAiHandler(text, onToken, signal)
@@ -197,7 +198,7 @@ export class VoiceSession {
       signal,
       emit: (e: VoiceEvent) => this.listeners.forEach(cb => cb(e)),
       // 工具调用在网关执行；RN 侧不持有 ToolRegistry
-      callTool: async () => { throw new Error('工具由网关执行，此回调不应在 RN 侧触发'); },
+      callTool: async () => { throw new Error(t('error.toolOnRn')); },
       // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
       onSentence: (sentence: string) => {
         this._sentenceFromHandler = true;

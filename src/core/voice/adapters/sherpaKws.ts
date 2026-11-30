@@ -74,7 +74,7 @@ export class SherpaKws implements IKws {
         } catch { /* 尝试下一个 */ }
       }
     }
-    if (!created) throw new Error('KWS 初始化失败：sherpa-onnx 未提供可用的 createKeywordSpotter 系列方法');
+    if (!created) throw new Error(t('error.kwsInit'));
 
     this.native = created;
     const bind = created.onKeywordDetected ?? created.onKeyword;

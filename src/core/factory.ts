@@ -45,7 +45,7 @@ export function buildVoiceSession(): BuiltVoice {
     : new SherpaAsr(config.asr.sherpa?.modelType ?? 'zipformer', config.asr.sherpa?.modelDir);
   const tts = config.tts.backend === 'api' && config.tts.api
     ? new ApiTts(config.tts.api, async (uri) => {
-      if (!remoteTtsPlayer) throw new Error('远程 TTS 播放器未注入（调用 setAudioPlayer）');
+      if (!remoteTtsPlayer) throw new Error(t('error.ttsPlayerMissing'));
       await remoteTtsPlayer(uri);
     })
     : config.tts.backend === 'system'

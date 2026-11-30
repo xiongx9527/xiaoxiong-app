@@ -7,6 +7,7 @@
  */
 
 import { sendToNode, onNodeMessage, type NodeMessage } from '../nodejs/runtime';
+import { t } from '../i18n';
 
 let seq = 0;
 
@@ -34,10 +35,10 @@ function requestClean(payload: Record<string, unknown>, timeoutMs = 10000): Prom
       const r = msg as DbResult;
       if (r.type !== 'db.result' || r.id !== id) return;
       off(); clearTimeout(timer);
-      if (!r.ok) reject(new Error(r.error ?? 'db 操作失败'));
+      if (!r.ok) reject(new Error(r.error ?? t('error.dbFailed')));
       else resolve(r);
     });
-    timer = setTimeout(() => { off(); reject(new Error('db 操作超时')); }, timeoutMs);
+    timer = setTimeout(() => { off(); reject(new Error(t('error.dbTimeout'))); }, timeoutMs);
     try {
       sendToNode({ type: payload.type as any, id, ...payload } as NodeMessage);
     } catch (e) {
