@@ -1,11 +1,12 @@
 import React
 import React_RCTAppDelegate
+internal import Expo
 import ReactAppDependencyProvider
 import UIKit
 
-class SceneDelegate: RCTDefaultReactNativeFactoryDelegate, UIWindowSceneDelegate {
+class SceneDelegate: ExpoReactNativeFactoryDelegate, UIWindowSceneDelegate {
   var window: UIWindow?
-  var reactNativeFactory: RCTReactNativeFactory?
+  var reactNativeFactory: ExpoReactNativeFactory?
 
   func scene(
     _ scene: UIScene,
@@ -17,7 +18,7 @@ class SceneDelegate: RCTDefaultReactNativeFactoryDelegate, UIWindowSceneDelegate
     }
 
     dependencyProvider = RCTAppDependencyProvider()
-    reactNativeFactory = RCTReactNativeFactory(delegate: self)
+    reactNativeFactory = ExpoReactNativeFactory(delegate: self)
     window = UIWindow(windowScene: windowScene)
     
     #if DEBUG

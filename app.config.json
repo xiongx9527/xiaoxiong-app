@@ -1,0 +1,116 @@
+{
+  "appId": "com.xiongxiao.xiaoxiongapp",
+  "moduleName": "xiaoxiongApp",
+  "displayName": "小熊助手",
+  "version": "1.0.0",
+  "buildNumber": 1,
+  "ios": {
+    "teamId": "Z2T699MM6K",
+    "deploymentTarget": "16.4"
+  },
+  "branding": {
+    "icon": "branding/icon.png",
+    "splashLogo": "branding/splash-logo.png",
+    "backgroundColor": "#FFFFFF",
+    "textColor": "#222222",
+    "splashTitle": "小熊助手",
+    "splashSubtitle": ""
+  },
+  "environments": {
+    "dev": {
+      "appId": "com.xiongxiao.xiaoxiongapp.dev",
+      "displayName": "小熊助手·开发",
+      "exportMethod": "development",
+      "apiBaseUrl": "https://25946kt718.goho.co"
+    },
+    "test": {
+      "appId": "com.xiongxiao.xiaoxiongapp.test",
+      "displayName": "小熊助手·测试",
+      "exportMethod": "development",
+      "apiBaseUrl": "https://25946kt718.goho.co"
+    },
+    "pro": {
+      "appId": "com.xiongxiao.xiaoxiongapp",
+      "displayName": "小熊助手",
+      "exportMethod": "app-store",
+      "apiBaseUrl": "https://25946kt718.goho.co"
+    }
+  },
+  "session": {
+    "wakePromptMs": 15000,
+    "wakeExitMs": 20000,
+    "wakeOptionsMs": [
+      10000,
+      15000,
+      20000,
+      30000
+    ]
+  },
+  "ui": {
+    "xs": 2,
+    "sm": 6,
+    "md": 10,
+    "lg": 16,
+    "xl": 24,
+    "radiusSm": 10,
+    "radiusMd": 12,
+    "radiusLg": 16,
+    "radiusPill": 999,
+    "fontXs": 11,
+    "fontSm": 13,
+    "fontMd": 15,
+    "fontLg": 17,
+    "fontXl": 20,
+    "hairline": 1,
+    "borderWidth": 2,
+    "touch": 44,
+    "iconSm": 14,
+    "iconLg": 30
+  },
+  "font": {
+    "scale": 1,
+    "options": [
+      0.85,
+      1,
+      1.15,
+      1.3
+    ],
+    "color": "theme",
+    "weight": "normal"
+  },
+  "background": {
+    "mode": "solid",
+    "intensity": "normal"
+  },
+  "debug": {
+    "enabled": false
+  },
+  "asr": {
+    "backend": "api",
+    "api": {
+      "apiKey": "",
+      "model": "sensevoice-small"
+    }
+  },
+  "llm": {
+    "backend": "api",
+    "api": {
+      "apiKey": "",
+      "model": "deepseek-flash"
+    }
+  },
+  "tts": {
+    "backend": "api",
+    "api": {
+      "apiKey": "",
+      "model": "edge-tts",
+      "voice": "zh-CN-XiaoxiaoNeural",
+      "provider": "builtin"
+    }
+  },
+  "vad": {
+    "endpointMs": 600,
+    "sensitivity": "medium",
+    "maxSpeechMs": 15000
+  }
+}

@@ -10,23 +10,42 @@
     "test": "jest",
     "type-check": "tsc --noEmit",
     "build:android": "npm run type-check && react-native bundle --platform android --dev false --entry-file index.js --bundle-output /tmp/xiaoxiong.android.bundle --assets-dest /tmp/xiaoxiong-assets",
-    "build:ios": "npm run type-check && react-native bundle --platform ios --dev false --entry-file index.js --bundle-output /tmp/xiaoxiong.ios.bundle --assets-dest /tmp/xiaoxiong-assets"
+    "build:ios": "npm run type-check && react-native bundle --platform ios --dev false --entry-file index.js --bundle-output /tmp/xiaoxiong.ios.bundle --assets-dest /tmp/xiaoxiong-assets",
+    "config:sync": "bash scripts/sync_app_config.sh",
+    "config:check": "bash scripts/sync_app_config.sh --check",
+    "build": "bash scripts/build.sh",
+    "build:ios:ipa": "bash scripts/build-ios-ipa.sh",
+    "build:android:apk": "bash scripts/build-android-apk.sh",
+    "install": "bash scripts/install.sh",
+    "install:ios": "bash scripts/install.sh ios",
+    "install:android": "bash scripts/install.sh android",
+    "deploy": "bash scripts/deploy.sh",
+    "deploy:ios": "bash scripts/deploy.sh ios",
+    "deploy:android": "bash scripts/deploy.sh android",
+    "deploy:device": "bash scripts/deploy.sh all device",
+    "deploy:appstore": "bash scripts/deploy.sh ios appstore",
+    "deploy:market": "bash scripts/deploy.sh android market",
+    "deploy:github": "bash scripts/deploy.sh all github",
+    "brand:replace": "bash scripts/replace-branding.sh",
+    "deps:restore": "bash scripts/restore-build-deps.sh"
   },
   "dependencies": {
     "@agentscope-ai/agentscope": "^0.0.15",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@siteed/sherpa-onnx.rn": "latest",
     "expo-asset": "^58.0.21",
-    "expo-av": "^16.0.8",
+    "expo-audio": "~58.0.12",
     "expo-file-system": "^58.0.15",
     "expo-modules-core": "^58.2.0",
     "expo-speech": "^58.0.4",
-    "llama.rn": "latest",
-    "nodejs-mobile-react-native": "^0.8.0",
+    "expo-sqlite": "~58.0.18",
     "react": "19.3.0",
     "react-native": "0.88.1",
-    "react-native-voice-activator": "latest",
-    "zod": "^4.3.6"
+    "react-native-microphone-stream": "^1.0.3",
+    "zod": "^4.3.6",
+    "expo-image-picker": "~58.0.10",
+    "expo-linear-gradient": "~58.0.4",
+    "react-native-sound": "^0.13.0"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
@@ -54,7 +73,6 @@
   },
   "allowScripts": {
     "@siteed/sherpa-onnx.rn@2.0.2": true,
-    "llama.rn@0.13.0-rc.12": true,
     "nodejs-mobile-react-native@0.8.2": true,
     "fsevents@2.3.3": true
   }

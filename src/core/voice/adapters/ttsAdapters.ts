@@ -48,14 +48,25 @@ export class ApiTts implements ITts {
   async enqueue(text: string): Promise<void> {
     this.playing = true;
     try {
-      const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/audio/speech`, {
+      const base = this.cfg.baseUrl.replace(/\/$/, '');
+      // baseUrl 已含 /v1（如 .../voice/v1）→ 直接拼 /audio/speech；否则补全
+      const url = base.endsWith('/v1')
+        ? `${base}/audio/speech`
+        : (base.includes('/voice') ? `${base}/v1/audio/speech` : `${base}/voice/v1/audio/speech`);
+      const res = await fetch(url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           Authorization: `Bearer ${this.cfg.apiKey}`,
           ...this.cfg.headers,
         },
-        body: JSON.stringify({ model: this.cfg.model, input: text, voice: 'alloy' }),
+        body: JSON.stringify({
+          provider: this.cfg.provider ?? 'builtin',
+          model: this.cfg.model,
+          input: text,
+          voice: this.cfg.voice ?? 'zh-CN-XiaoxiaoNeural',
+          response_format: 'wav',
+        }),
       });
       if (!res.ok) throw new Error(`TTS API ${res.status}: ${await res.text()}`);
       const blob = await res.blob();

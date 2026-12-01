@@ -1,5 +1,5 @@
 /**
- * 真机播放器注入（一次性）：把 expo-av / expo-speech 接到三个注入点。
+ * 真机播放器注入（一次性）：把 expo-audio / expo-speech 接到三个注入点。
  *
  * 覆盖：
  * 1) setAudioPlayer    —— 远程 TTS 合成音频（URL / blob URI，字符串）
@@ -7,9 +7,10 @@
  * 3) setSystemTtsImpl  —— 系统 TTS（expo-speech，OS 自带，主 TTS 故障时的兜底）
  *
  * 调用时机：App 启动、网关就绪后；未调用时各通道静默降级（不阻塞主闭环）。
+ * 说明：expo-audio 是 Expo SDK 58 配套播放器（替代已废弃的 expo-av）。
  */
 
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync, setIsAudioActiveAsync, type AudioPlayer } from 'expo-audio';
 import * as Speech from 'expo-speech';
 import { getLocale } from '../i18n';
 import { setRemoteTtsPlayer } from '../factory';
@@ -17,42 +18,62 @@ import { setSoothePlayer } from './sootheSounds';
 import { setAudioSessionImpl } from './audioSession';
 import { setSystemTtsImpl } from '../voice/adapters/ttsAdapters';
 
-let sound: Audio.Sound | null = null;
+let player: AudioPlayer | null = null;
 let installed = false;
+let uriDebug: ((u: string) => void) | null = null;
+export function setUriDebug(cb: (u: string) => void): void { uriDebug = cb; }
 
 /** 统一播放：source 为字符串 URL 或数字资源 ID */
 async function playSource(source: string | number): Promise<void> {
-  // 复用同一实例，换源前先 unload 避免资源泄漏
-  if (sound) {
-    try { await sound.unloadAsync(); } catch { /* ignore */ }
-    sound = null;
+  // 复用同一实例，换源前先 release 避免资源泄漏
+  if (player) {
+    try { player.remove(); } catch { /* ignore */ }
+    player = null;
   }
-  await Audio.setAudioModeAsync({
-    playsInSilentModeIOS: true,
-    staysActiveInBackground: false,
-    shouldDuckAndroid: false, // 安抚提示用「暂停而非 Duck」策略
+  // iOS 16：setCategory 必须带 mixWithOthers，否则报 OSStatus 2003329396 (Failed to set category)
+  await setAudioModeAsync({
+    playsInSilentMode: true,
+    allowsRecording: false,
+    interruptionMode: 'mixWithOthers',
   });
-  const { sound: s } = await Audio.Sound.createAsync(
-    typeof source === 'number' ? source : { uri: source },
-    { shouldPlay: true },
-  );
-  sound = s;
+  // source 已是真实 file:// 路径（由 sootheSounds 用 Paths.bundle 拼出）
+  const playUri = typeof source === 'number' ? String(source) : source;
+  uriDebug?.(`play=${playUri}`);
+  // 关键：激活音频会话（否则 setCategory 报 OSStatus 2003329396）
+  try { await setIsAudioActiveAsync(true); } catch { /* ignore */ }
+  player = createAudioPlayer({ uri: playUri });
   await new Promise<void>((resolve, reject) => {
-    s.setOnPlaybackStatusUpdate((status) => {
-      if (!status.isLoaded) { reject(new Error('音频加载失败')); return; }
-      if (status.didJustFinish) resolve();
+    let settled = false;
+    const sub = player!.addListener('playbackStatusUpdate', (status) => {
+      if (settled) return;
+      if (status.error) {
+        settled = true;
+        sub.remove();
+        reject(new Error(`音频加载失败: ${status.error}`));
+        return;
+      }
+      if (status.isLoaded && status.didJustFinish) {
+        settled = true;
+        sub.remove();
+        resolve();
+      }
     });
+    player!.play();
   });
 }
 
 /** 系统 TTS（OS 自带，不依赖网络/API） */
 async function systemSpeak(text: string): Promise<void> {
   const lang = getLocale().startsWith('en') ? 'en-US' : 'zh-CN';
+  // 播报前切回 playback 会话：唤醒后是 playAndRecord，系统 TTS 会被静默拦截
+  try {
+    await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, interruptionMode: 'mixWithOthers' });
+  } catch { /* ignore */ }
   return new Promise<void>((resolve) => {
     Speech.speak(text, {
       language: lang,
       onDone: () => resolve(),
-      onError: () => resolve(), // 系统 TTS 失败也不阻塞，上层会再降级静态 MP3
+      onError: (e) => { console.log('[TTS-ERR]', String(e)); resolve(); },
     });
   });
 }
@@ -65,32 +86,31 @@ export function installPlayers(): void {
   // 远程 TTS（字符串 URI）
   setRemoteTtsPlayer(async (uri: string) => { await playSource(uri); });
   // 静态安抚音（Metro 资源 ID）
-  setSoothePlayer(async (source: number) => { await playSource(source); });
+  setSoothePlayer(async (source: string) => { await playSource(source); });
   // 系统 TTS 兜底
   setSystemTtsImpl(systemSpeak, async () => { await Speech.stop(); });
 
-  // 音频会话（expo-av 的 AudioMode 即音频焦点管理；record/playback 切换）
+  // 音频会话（expo-audio 的 setAudioModeAsync 即音频焦点管理；record/playback 切换）
   setAudioSessionImpl({
     setCategory: async (opts) => {
-      await Audio.setAudioModeAsync({
-        playsInSilentModeIOS: true,
-        allowsRecordingIOS: opts.category === 'record' || opts.category === 'playAndRecord',
-        staysActiveInBackground: false,
-        shouldDuckAndroid: opts.mixWithOthers === true,
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        allowsRecording: opts.category === 'record' || opts.category === 'playAndRecord',
+        interruptionMode: opts.mixWithOthers === true ? 'duckOthers' : 'doNotMix',
       });
     },
-    setActive: async (active) => {
-      // expo-av 通过 setAudioModeAsync 隐式管理激活状态
-      await Audio.setAudioModeAsync({ playsInSilentModeIOS: active });
+    setActive: async () => {
+      // expo-audio 通过 setAudioModeAsync 隐式管理激活状态
+      await setAudioModeAsync({ playsInSilentMode: true });
     },
   });
 }
 
 /** 停止当前播放（打断时也可调用） */
 export async function stopPlayback(): Promise<void> {
-  if (sound) {
-    try { await sound.stopAsync(); await sound.unloadAsync(); } catch { /* ignore */ }
-    sound = null;
+  if (player) {
+    try { player.pause(); player.remove(); } catch { /* ignore */ }
+    player = null;
   }
   await Speech.stop();
 }

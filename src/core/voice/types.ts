@@ -9,9 +9,12 @@ export type PlatformOS = 'ios' | 'android' | 'web';
 
 /** 语音流水线事件类型 */
 export type VoiceEventType =
+  | 'preparing' // 准备中（KWS 加载）
+  | 'ready' // 准备完成
   | 'idle'
   | 'wake' // KWS 命中
   | 'listening' // 开始采集用户语音
+  | 'recognizing' // VAD 检测到语音，正在 ASR 识别
   | 'speechStart' // VAD 检测到语音开始
   | 'speechEnd' // VAD 检测到语音结束
   | 'asrPartial' // ASR 中间结果
@@ -114,16 +117,22 @@ export interface VoiceSessionConfig {
   pauseMicWhileSpeaking: boolean;
   /** LLM 输出按句切分后送入 TTS，降低首响 */
   splitSentences: boolean;
+  /** 唤醒后无输入：先问「还在吗」的等待毫秒 */
+  wakePromptMs: number;
+  /** 唤醒后无输入：问过「还在吗」后再等多少毫秒自动退下 */
+  wakeExitMs: number;
 }
 
 export const DEFAULT_SESSION_CONFIG: VoiceSessionConfig = {
   // 唤醒词由 config 层按 locale 注入（i18n），这里只放占位标识
   keywords: ['__WAKE_WORD__'],
   kwsThreshold: 0.8,
-  endpointSilenceMs: 700,
+  endpointSilenceMs: 600, // 说完话后连续 600ms 静音即提交（容忍词间停顿）
   streamingAsr: true,
   pauseMicWhileSpeaking: true,
   splitSentences: true,
+  wakePromptMs: 5000,
+  wakeExitMs: 6000,
 };
 
 export interface VoiceComponents {

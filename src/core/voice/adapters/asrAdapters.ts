@@ -8,6 +8,8 @@
 import { resolveModelPath } from '../modelPaths';
 import type { IAsr } from '../types';
 import type { ApiEndpointConfig } from '../../../config';
+import { Paths, File } from 'expo-file-system';
+import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 
 export class SherpaAsr implements IAsr {
   private native: {
@@ -43,27 +45,42 @@ export class ApiAsr implements IAsr {
   constructor(private readonly cfg: ApiEndpointConfig) {}
 
   async transcribe(audio: Int16Array): Promise<string> {
-    const wav = pcmToWav(audio, 16000);
-    const form = new FormData();
-    form.append('file', wav as unknown as Blob);
-    form.append('model', this.cfg.model);
-    const res = await fetch(`${this.cfg.baseUrl.replace(/\/$/, '')}/audio/transcriptions`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.cfg.apiKey}`,
-        ...this.cfg.headers,
-      },
-      body: form,
+    // 写成临时 WAV 文件，RN FormData 用 { uri, type, name } 上传（直接传字符串会报 ReadableStream 错误）
+    const fileName = `asr-${Date.now()}.wav`;
+    const f = new File(Paths.cache, fileName);
+    // 用 legacy writeAsStringAsync + base64 编码（Hermes 无 WritableStream）
+    await writeAsStringAsync(f.uri, pcmToWavBase64(audio, 16000), { encoding: EncodingType.Base64 });
+
+    // 用 RN 原生 XMLHttpRequest 上传：fetch+FormData 在 RN 0.88 依赖 ReadableStream（Hermes 无）
+    const url = `${this.cfg.baseUrl.replace(/\/$/, '')}/audio/transcriptions`;
+    const text = await new Promise<string>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', url);
+      xhr.setRequestHeader('Authorization', `Bearer ${this.cfg.apiKey}`);
+      for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
+      xhr.onload = () => {
+        try {
+          if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(`ASR API ${xhr.status}: ${xhr.responseText}`)); return; }
+          const data = JSON.parse(xhr.responseText) as { text?: string };
+          resolve(data.text ?? '');
+        } catch (e) { reject(e); }
+      };
+      xhr.onerror = () => reject(new Error('ASR 网络错误'));
+      const form = new FormData();
+      form.append('file', { uri: f.uri, type: 'audio/wav', name: fileName } as unknown as Blob);
+      form.append('model', this.cfg.model);
+      xhr.send(form);
     });
-    if (!res.ok) throw new Error(`ASR API ${res.status}: ${await res.text()}`);
-    return ((await res.json()) as { text?: string }).text ?? '';
+    // 清理临时文件
+    try { f.delete(); } catch { /* ignore */ }
+    return text;
   }
 
   reset(): void { /* 无状态 */ }
 }
 
-/** Int16 PCM → WAV（16kHz 单声道），data URI 避免额外文件 IO */
-function pcmToWav(pcm: Int16Array, sampleRate: number): string {
+/** Int16 PCM → WAV（16kHz 单声道）base64 */
+function pcmToWavBase64(pcm: Int16Array, sampleRate: number): string {
   const header = 44;
   const bytes = pcm.length * 2;
   const buf = new ArrayBuffer(header + bytes);
@@ -82,7 +99,6 @@ function pcmToWav(pcm: Int16Array, sampleRate: number): string {
   const u8 = new Uint8Array(buf);
   let bin = '';
   for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-  // RN (Hermes) 无全局 btoa，用纯 JS base64 编码
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let out = '';
   for (let i = 0; i < bin.length; i += 3) {
@@ -94,5 +110,5 @@ function pcmToWav(pcm: Int16Array, sampleRate: number): string {
       + (i + 1 < bin.length ? chars[(n >> 6) & 63] : '=')
       + (i + 2 < bin.length ? chars[n & 63] : '=');
   }
-  return `data:audio/wav;base64,${out}`;
+  return out;
 }

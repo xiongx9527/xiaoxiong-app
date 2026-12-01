@@ -12,15 +12,18 @@ interface Props {
   reply: string;
   replyDone: boolean;
   error?: string;
+  /** 定稿队列里还在等待的条数（含当前显示的一条） */
+  queued?: number;
 }
 
-export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error }: Props) {
+export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error, queued = 0 }: Props) {
   const { tokens: c } = useTheme();
   return (
     <View style={styles.cards}>
       <View style={[styles.card, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
         <View style={styles.head}>
           <Text style={[styles.label, { color: c.textDim }]}>{t('card.you')}</Text>
+          {queued > 1 ? <Text style={[styles.badge, { color: c.accent }]}>{t('card.queued', { n: String(queued - 1) })}</Text> : null}
         </View>
         <Text style={[styles.text, { color: c.text }]}>{transcript || t('card.youPlaceholder')}</Text>
       </View>

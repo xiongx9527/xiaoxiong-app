@@ -8,6 +8,7 @@
  */
 
 import { Platform } from 'react-native';
+import { Paths } from 'expo-file-system';
 import { modelRoot } from '../../config';
 
 export type ModelKind = 'kws' | 'vad' | 'asr' | 'tts' | 'llm';
@@ -32,7 +33,14 @@ const DOWNLOADED: Record<ModelKind, string> = {
  */
 export function resolveModelPath(kind: ModelKind, name?: string): string {
   const bundled = BUNDLED[kind];
-  const base = bundled ?? `${modelRoot()}/${DOWNLOADED[kind]}`;
+  let base: string;
+  if (Platform.OS === 'ios' && (kind === 'kws' || kind === 'vad')) {
+    // 内置模型在 app bundle 根目录的子目录里；原生层直接拼路径，需给绝对路径
+    const bundle = (Paths.bundle?.uri ?? '').replace(/\/$/, '');
+    base = bundle ? `${bundle}/${bundled ?? kind}` : (bundled ?? kind);
+  } else {
+    base = bundled ?? `${modelRoot()}/${DOWNLOADED[kind]}`;
+  }
   return name ? `${base}/${name}` : base;
 }
 

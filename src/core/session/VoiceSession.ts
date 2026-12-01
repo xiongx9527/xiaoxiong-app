@@ -17,6 +17,7 @@ import { config } from '../../config';
 import { withRetry } from '../utils/retry';
 import { splitIntoSentences } from '../voice/modelPaths';
 import { SystemTts, isSystemTtsReady } from '../voice/adapters/ttsAdapters';
+import { getWakeConfig } from './wakeConfig';
 import { playSootheSound, isSootheSoundReady, type SootheSoundKey } from '../audio/sootheSounds';
 import {
   configureAudioSession,
@@ -24,11 +25,11 @@ import {
   onAudioInterrupted,
 } from '../audio/audioSession';
 
-type Phase = 'idle' | 'wake' | 'listening' | 'thinking' | 'speaking';
+type Phase = 'preparing' | 'idle' | 'wake' | 'listening' | 'thinking' | 'speaking';
 
 export class VoiceSession {
   readonly id: string;
-  private phase: Phase = 'idle';
+  private phase: Phase = 'preparing';
   private listeners = new Set<VoiceEventListener>();
   private history: AiContext['history'] = [];
   private abortController: AbortController | null = null;
@@ -37,6 +38,8 @@ export class VoiceSession {
   private offAudioInterrupt: (() => void) | null = null;
   private _sentenceFromHandler = false;
   private ttsWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** 唤醒后无响应计时器：先问「还在吗」，再无响应则自动退下 */
+  private idleTimers: ReturnType<typeof setTimeout>[] = [];
   /** 每轮对话递增；超时/失败后旧请求迟到的回调（onToken/onSentence）据此丢弃 */
   private generation = 0;
 
@@ -90,28 +93,42 @@ export class VoiceSession {
       void this.interrupt();
     });
 
-    vad.onSpeechStart(() => this.emit('speechStart'));
+    vad.onSpeechStart(() => { this.cancelIdleTimers(); this.emit('speechStart'); });
     vad.onSpeechEnd(async segment => {
-      if (this.disposed || this.phase !== 'listening') return;
-      await this.handleUtterance(segment);
+      if (this.disposed) return;
+      if (this.phase === 'listening') {
+        await this.handleUtterance(segment);
+      } else if (this.phase === 'thinking' || this.phase === 'speaking') {
+        // 插话：思考/播报时识别并显示文字，不打断当前处理
+        await this.handleBargeIn(segment);
+      }
     });
 
     this.setPhase('idle');
+    this.emit('ready'); // 准备完成 → 界面进入待唤醒
     void asr;
   }
 
   /** 按键说话：跳过 KWS，直接进入监听 */
   async pushToTalk(): Promise<void> {
-    if (this.phase === 'speaking') await this.interrupt();
+    // 唤醒/监听中再点 → 退下；其余情况（idle）→ 进入监听
+    if (this.phase === 'wake' || this.phase === 'listening' || this.phase === 'speaking') {
+      await this.interrupt();
+      return;
+    }
     await this.beginListening();
   }
 
   private async beginListening(): Promise<void> {
-    // 采集/识别：激活录音类音频会话
-    await configureAudioSession({ category: 'playAndRecord', activate: true });
+    // 音频会话失败不应阻断监听（configureAudioSession 是可选增强）
+    try { await configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
     this.components.asr.reset();
     this.setPhase('listening');
     this.emit('listening');
+    // 唤醒后语音回应「我在」（播报期间暂停 KWS，避免自唤醒），并安排无响应自动退下
+    this.prompt('wake.ack');
+    // 不暂停麦克风：避免吞掉唤醒后立即说出的指令
+    this.scheduleIdleExit();
   }
 
   /** 音频馈入：由麦克风 PCM 流调用；播报期间可选暂停，避免自唤醒/回声 */
@@ -119,19 +136,40 @@ export class VoiceSession {
     if (this.disposed) return;
     if (this.paused) return;
     this.components.kws.feedAudio(pcm);
-    if (this.phase === 'listening') this.components.vad.feedAudio(pcm);
+    // listening/thinking/speaking 都喂 VAD，支持插话识别
+    if (this.phase === 'listening' || this.phase === 'thinking' || this.phase === 'speaking') {
+      this.components.vad.feedAudio(pcm);
+    }
+  }
+
+  /** 取消唤醒后的「还在吗/自动退下」计时器 */
+  private cancelIdleTimers(): void {
+    this.idleTimers.forEach(t => clearTimeout(t));
+    this.idleTimers = [];
+  }
+
+  /** 唤醒后安排：先问「还在吗」，再无响应则自动退下 */
+  private scheduleIdleExit(): void {
+    this.cancelIdleTimers();
+    // 自动退下已关闭：唤醒后保持 listening，由用户说话或手动点击退下控制状态。
+    // 如需恢复，可在此按 getWakeConfig() 的 promptMs/exitMs 安排「还在吗」→「退下」。
   }
 
   /** 打断：停止 TTS 与 LLM 生成，回到可唤醒状态 */
   async interrupt(): Promise<void> {
+    this.cancelIdleTimers();
     this.generation++; // 打断即作废当前轮，迟到结果不播报
     this.abortController?.abort();
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
-    await this.components.tts.stop();
-    await releaseAudioSession();
     this.paused = false;
+    // 先同步回到 idle 并通知（点击立即响应，不被异步清理卡住）
     this.setPhase('idle');
     this.emit('bargeIn');
+    // 异步清理放后台，不阻塞状态切换
+    void Promise.all([
+      this.components.tts.stop(),
+      releaseAudioSession(),
+    ]).catch(() => {});
   }
 
   /**
@@ -166,8 +204,16 @@ export class VoiceSession {
   /** 语音/文字双通道提示：不看屏幕时也能感知状态（开车/闭眼/盲用） */
   private prompt(key: string, params?: Record<string, string>, soundKey?: SootheSoundKey): void {
     const text = t(key, params);
-    this.emit('llmDelta', text); // UI 文字（辅助）
-    this.speakWithFallback(text, soundKey); // 主TTS → 系统TTS → 静态MP3
+    // 唤醒问候/告别：直接播预录制 MP3（"小熊"voice），不走 TTS 合成、不往对话卡片塞文字
+    const mp3Key = (key === 'wake.ack' || key === 'wake.stillThere' || key === 'wake.bye') ? key as SootheSoundKey : soundKey;
+    // 必须用 MP3 播报（不用系统 TTS 合成）
+    if (mp3Key && isSootheSoundReady(mp3Key)) {
+      // 唤醒提示音播完保持 listening（等用户说话），不发 ttsEnd（否则界面会退回待唤醒）
+      void playSootheSound(mp3Key).catch(() => { /* 播报失败不中断会话 */ });
+      return; // 关键：MP3 播报后不再走系统 TTS，也不显示文字
+    }
+    this.emit('llmDelta', text);
+    this.speakWithFallback(text, soundKey);
   }
 
   /** TTS 安全播报：失败重试 + 全失败时兜底文字/系统提示（语音安抚不能靠坏掉的 TTS） */
@@ -208,9 +254,18 @@ export class VoiceSession {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }
 
+  /** 插话：只做 ASR 识别并显示文字，不打断当前思考/播报 */
+  private async handleBargeIn(audio: Int16Array): Promise<void> {
+    try {
+      const text = await this.components.asr.transcribe(audio);
+      if (text.trim()) this.emit('asrFinal', text);
+    } catch (e) {
+      this.emit('error', undefined, { error: e as Error, phase: 'asr-bargein' });
+    }
+  }
+
   private async handleUtterance(audio: Int16Array): Promise<void> {
     const { asr, aiHandler, llm, tts } = this.components;
-    this.setPhase('thinking');
     const retries = config.retryTimes ?? 2;
     const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
 
@@ -241,6 +296,7 @@ export class VoiceSession {
     }
     if (!text.trim()) { this.setPhase('idle'); return; }
     this.emit('asrFinal', text);
+    this.setPhase('thinking'); // ASR 完成 → 进入思考
 
     this.history.push({ role: 'user', content: text });
     this.abortController = new AbortController();
@@ -384,6 +440,7 @@ export class VoiceSession {
 
   async stop(): Promise<void> {
     this.disposed = true;
+    this.cancelIdleTimers();
     await this.interrupt();
     this.offAudioInterrupt?.();
     this.offAudioInterrupt = null;

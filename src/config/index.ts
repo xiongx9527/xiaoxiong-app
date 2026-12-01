@@ -8,6 +8,8 @@
 import { Platform } from 'react-native';
 import type { VoiceSessionConfig } from '../core/voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../core/voice/types';
+import appConfig from '../../app.config.json';
+import runtimeAppJson from '../../app.json';
 
 export type AsrBackend = 'sherpa' | 'api' | 'whisper.rn';
 export type LlmBackend = 'llama.rn' | 'api';
@@ -17,6 +19,10 @@ export interface ApiEndpointConfig {
   baseUrl: string;
   apiKey: string;
   model: string;
+  /** TTS 音色（如 zh-CN-XiaoxiaoNeural） */
+  voice?: string;
+  /** TTS 提供商（builtin / openai_audio） */
+  provider?: string;
   /** 额外请求头，如组织 ID */
   headers?: Record<string, string>;
 }
@@ -96,22 +102,35 @@ function injectedConfig(): Partial<AppConfig> {
 
 const injected = injectedConfig();
 
+/** 当前环境的 API 基地址（由 config:sync 按 APP_ENV 写入 app.json） */
+export const API_BASE = runtimeAppJson.apiBaseUrl || '';
+/** 三端 API 前缀：ASR(STT) / LLM / TTS 各自独立路径 */
+export const API_ENDPOINTS = {
+  asr: `${API_BASE}/voice/v1`,
+  llm: `${API_BASE}/llm/v1`,
+  tts: `${API_BASE}/voice/v1`,
+};
+
 export const config: AppConfig = {
-  session: { ...DEFAULT_SESSION_CONFIG, ...(injected.session ?? {}) },
+  session: {
+    ...DEFAULT_SESSION_CONFIG,
+    ...(appConfig.session ?? {}),
+    ...(injected.session ?? {}),
+  },
   asr: {
-    backend: injected.asr?.backend ?? 'sherpa',
-    api: injected.asr?.api,
-    sherpa: injected.asr?.sherpa,
+    backend: injected.asr?.backend ?? (appConfig as any).asr?.backend ?? 'sherpa',
+    api: injected.asr?.api ?? { ...(appConfig as any).asr?.api, baseUrl: API_ENDPOINTS.asr },
+    sherpa: injected.asr?.sherpa ?? (appConfig as any).asr?.sherpa,
   },
   llm: {
-    backend: injected.llm?.backend ?? 'llama.rn',
-    api: injected.llm?.api,
-    llama: injected.llm?.llama,
+    backend: injected.llm?.backend ?? (appConfig as any).llm?.backend ?? 'api',
+    api: injected.llm?.api ?? { ...(appConfig as any).llm?.api, baseUrl: API_ENDPOINTS.llm },
+    llama: injected.llm?.llama ?? (appConfig as any).llm?.llama,
   },
   tts: {
-    backend: injected.tts?.backend ?? 'sherpa',
-    api: injected.tts?.api,
-    sherpa: injected.tts?.sherpa,
+    backend: injected.tts?.backend ?? (appConfig as any).tts?.backend ?? 'system',
+    api: injected.tts?.api ?? { ...(appConfig as any).tts?.api, baseUrl: API_ENDPOINTS.tts },
+    sherpa: injected.tts?.sherpa ?? (appConfig as any).tts?.sherpa,
   },
   mcp: injected.mcp,
   remoteSkills: injected.remoteSkills,

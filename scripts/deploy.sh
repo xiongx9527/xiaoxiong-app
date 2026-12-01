@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# 统一发布入口
+# 用法：bash scripts/deploy.sh [ios|android|all] [device|appstore|market|github]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+PLATFORM="${DEPLOY_PLATFORM:-${1:-all}}"
+TARGET="${DEPLOY_TARGET:-${2:-device}}"
+SKIP_BUILD="${DEPLOY_SKIP_BUILD:-0}"
+
+# deploy 只发布正式版：强制 pro 环境 + Release 构建，忽略外部的 dev/test/Debug 设置
+export APP_ENV=pro
+export IOS_CONFIGURATION=Release
+export IOS_SDK=iphoneos
+export ANDROID_TASK=assembleRelease
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+case "$PLATFORM" in ios|android|all) ;; *) die "平台必须是 ios|android|all" ;; esac
+case "$TARGET" in device|appstore|market|github) ;; *) die "目标必须是 device|appstore|market|github" ;; esac
+
+IPA="$ROOT/build/ios/export/xiaoxiongApp.ipa"
+APK="$ROOT/build/android/app-release.apk"
+AAB="$ROOT/build/android/app-release.aab"
+
+build_for() {
+  [[ "$SKIP_BUILD" == "1" ]] && { echo "跳过构建"; return; }
+  case "$1" in
+    ios) bash scripts/build.sh ios ;;
+    android) bash scripts/build.sh android ;;
+    all) bash scripts/build.sh all ;;
+  esac
+}
+
+deploy_device() {
+  build_for "$PLATFORM"
+  echo "==> 安装到设备"
+  bash scripts/install.sh "$PLATFORM"
+}
+
+deploy_appstore() {
+  [[ "$PLATFORM" == "android" ]] && die "appstore 目标只支持 ios"
+  : "${APPSTORE_API_KEY_ID:?发布到 App Store 需要 APPSTORE_API_KEY_ID}"
+  : "${APPSTORE_ISSUER_ID:?发布到 App Store 需要 APPSTORE_ISSUER_ID}"
+  echo "==> 构建 App Store 分发包"
+  [[ "$SKIP_BUILD" == "1" ]] || EXPORT_METHOD=app-store bash scripts/build-ios-ipa.sh
+  [[ -f "$IPA" ]] || die "缺少 IPA：$IPA"
+  echo "==> 上传 App Store Connect"
+  xcrun altool --upload-app \
+    -f "$IPA" -t ios \
+    --apiKey "$APPSTORE_API_KEY_ID" \
+    --apiIssuer "$APPSTORE_ISSUER_ID"
+  echo "上传完成，请在 App Store Connect 检查构建处理结果。"
+}
+
+deploy_market() {
+  [[ "$PLATFORM" == "ios" ]] && die "market 目标只支持 android"
+  echo "==> 构建 Android 正式发布包（AAB，Release 签名）"
+  : "${ANDROID_KEYSTORE:?正式发布需要 ANDROID_KEYSTORE 指向生产 keystore}"
+  : "${ANDROID_KEYSTORE_PASSWORD:?正式发布需要 ANDROID_KEYSTORE_PASSWORD}"
+  : "${ANDROID_KEY_ALIAS:?正式发布需要 ANDROID_KEY_ALIAS}"
+  : "${ANDROID_KEY_PASSWORD:?正式发布需要 ANDROID_KEY_PASSWORD}"
+  export BUILD_FORMAT=aab
+  export ANDROID_TASK=bundleRelease
+  [[ "$SKIP_BUILD" == "1" ]] || bash scripts/build.sh android
+  [[ -f "$AAB" ]] || die "缺少 AAB：$AAB"
+
+  # 可同时发布多个市场，逗号分隔：ANDROID_MARKET=google-play,huawei,xiaomi
+  local markets="${ANDROID_MARKET:-google-play}"
+  local IFS=','
+  for market in $markets; do
+    market="$(echo "$market" | xargs)"
+    [[ -n "$market" ]] || continue
+    upper="$(echo "$market" | tr '[:lower:]-' '[:upper:]_')"
+    url_var="ANDROID_MARKET_${upper}_UPLOAD_URL"
+    token_var="ANDROID_MARKET_${upper}_TOKEN"
+    url="${!url_var:-${ANDROID_MARKET_UPLOAD_URL:-}}"
+    token="${!token_var:-${ANDROID_MARKET_TOKEN:-}}"
+
+    if [[ "$market" == "google-play" && -n "${GOOGLE_PLAY_JSON_KEY:-}" ]] && command -v fastlane >/dev/null 2>&1; then
+      echo "==> [$market] fastlane supply 上传 Google Play"
+      fastlane supply \
+        --aab "$AAB" \
+        --json_key "$GOOGLE_PLAY_JSON_KEY" \
+        --package_name "${APP_ID:-$(python3 -c 'import json;print(json.load(open("app.config.json"))["appId"])')}" \
+        --track "${ANDROID_TRACK:-internal}"
+    elif [[ -n "$url" ]]; then
+      echo "==> [$market] 上传至自定义接口"
+      curl -fsS -X PUT -T "$AAB" \
+        -H "Authorization: Bearer $token" \
+        "$url"
+    else
+      die "市场 [$market] 未配置上传方式：请设置 ${url_var}（或通用 ANDROID_MARKET_UPLOAD_URL）；Google Play 可设置 GOOGLE_PLAY_JSON_KEY"
+    fi
+  done
+}
+
+deploy_github() {
+  : "${GITHUB_TAG:?发布到 GitHub 需要 GITHUB_TAG（例如 v1.0.0）}"
+  command -v gh >/dev/null 2>&1 || die "需要安装 GitHub CLI（gh）并先 gh auth login"
+  build_for "$PLATFORM"
+
+  local assets=()
+  [[ -f "$IPA" ]] && assets+=("$IPA")
+  [[ -f "$APK" ]] && assets+=("$APK")
+  [[ -f "$AAB" ]] && assets+=("$AAB")
+  [[ ${#assets[@]} -gt 0 ]] || die "没有可发布的构建产物"
+
+  if gh release view "$GITHUB_TAG" >/dev/null 2>&1; then
+    echo "==> 上传资源到已有 Release $GITHUB_TAG"
+    gh release upload "$GITHUB_TAG" "${assets[@]}" --clobber
+  else
+    echo "==> 创建 Release $GITHUB_TAG"
+    gh release create "$GITHUB_TAG" "${assets[@]}" \
+      --title "${GITHUB_RELEASE_TITLE:-$GITHUB_TAG}" \
+      --generate-notes
+  fi
+}
+
+case "$TARGET" in
+  device) deploy_device ;;
+  appstore) deploy_appstore ;;
+  market) deploy_market ;;
+  github) deploy_github ;;
+esac
+
+echo ""
+echo "发布完成：平台=$PLATFORM 目标=$TARGET"
