@@ -14,9 +14,22 @@ interface Props {
   error?: string;
   /** 定稿队列里还在等待的条数（含当前显示的一条） */
   queued?: number;
+  /** 播报状态：preparing/speaking/done/failed，显示在「小熊」框右上角 */
+  ttsStatus?: string;
 }
 
-export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error, queued = 0 }: Props) {
+/** 播报状态 → 文案 */
+function ttsStatusText(status?: string): string {
+  switch (status) {
+    case 'preparing': return t('card.ttsPreparing');
+    case 'speaking': return t('card.ttsSpeaking');
+    case 'done': return t('card.ttsDone');
+    case 'failed': return t('card.ttsFailed');
+    default: return '';
+  }
+}
+
+export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error, queued = 0, ttsStatus = '' }: Props) {
   const { tokens: c } = useTheme();
   return (
     <View style={styles.cards}>
@@ -28,15 +41,16 @@ export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone
         <Text style={[styles.text, { color: c.text }]}>{transcript || t('card.youPlaceholder')}</Text>
       </View>
 
-      {thinking ? (
+      {/* 对齐 app-product：思考中、未完成、且回复未出时才显示；回复一出即隐藏 */}
+      {thinking && !thinkingDone && !reply ? (
         <View style={[styles.card, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
           <View style={styles.head}>
             <Text style={[styles.label, { color: c.textDim }]}>{t('card.thinking')}</Text>
-            <Text style={[styles.badge, { color: thinkingDone ? c.speaking : '#c9b8ff' }]}>
+            <Text style={[styles.badge, { color: thinkingDone ? c.speaking : c.accent2 }]}>
               {thinkingDone ? t('card.done') : t('card.generating')}
             </Text>
           </View>
-          <Text style={[styles.text, { color: c.textDim }]}>{thinking.slice(-120)}</Text>
+          <Text style={[styles.text, { color: c.textDim }]}>{thinking.slice(-240)}</Text>
         </View>
       ) : null}
 
@@ -44,15 +58,24 @@ export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone
         <View style={[styles.card, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
           <View style={styles.head}>
             <Text style={[styles.label, { color: c.textDim }]}>{t('card.assistant')}</Text>
-            <Text style={[styles.badge, { color: replyDone ? c.speaking : '#c9b8ff' }]}>
-              {replyDone ? t('card.done') : t('card.generating')}
-            </Text>
+            {/* 右上角：播报状态（准备播报/正在播报/播报完成/播报失败）；无播报状态时显示生成状态 */}
+            {ttsStatus ? (
+              <Text style={[styles.badge, {
+                color: ttsStatus === 'failed' ? c.error
+                  : ttsStatus === 'done' ? c.speaking
+                  : ttsStatus === 'speaking' ? c.accent : c.accent2,
+              }]}>{ttsStatusText(ttsStatus)}</Text>
+            ) : (
+              <Text style={[styles.badge, { color: replyDone ? c.speaking : c.accent2 }]}>
+                {replyDone ? t('card.done') : t('card.generating')}
+              </Text>
+            )}
           </View>
           <Text style={[styles.text, { color: c.text }]}>{reply}</Text>
         </View>
       ) : null}
 
-      {error ? <Text style={[styles.error, { color: '#ff8ab5' }]}>{error}</Text> : null}
+      {error ? <Text style={[styles.error, { color: c.error }]}>{error}</Text> : null}
     </View>
   );
 }

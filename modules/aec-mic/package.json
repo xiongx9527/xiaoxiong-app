@@ -1,0 +1,14 @@
+{
+  "name": "aec-mic",
+  "version": "1.0.0",
+  "description": "iOS AVAudioEngine voice-processing microphone with system AEC",
+  "main": "src/index.ts",
+  "expo": {
+    "name": "aec-mic",
+    "platforms": ["apple"],
+    "apple": {
+      "modules": ["AecMicModule"],
+      "podspecPath": "./ios/AecMic.podspec"
+    }
+  }
+}

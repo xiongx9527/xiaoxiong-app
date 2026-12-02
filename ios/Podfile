@@ -18,6 +18,8 @@ end
 target 'xiaoxiongApp' do
   config = use_native_modules!
   use_expo_modules!
+  # 本地 AEC 模块（AVAudioEngine voice processing）——autolinking 不扫描 symlink，显式引入
+  pod 'AecMic', :path => '../modules/aec-mic/ios'
 
   use_react_native!(
     :path => config[:reactNativePath],

@@ -16,6 +16,7 @@
     "build": "bash scripts/build.sh",
     "build:ios:ipa": "bash scripts/build-ios-ipa.sh",
     "build:android:apk": "bash scripts/build-android-apk.sh",
+    "build:js:fast": "bash scripts/build-js-fast.sh",
     "install": "bash scripts/install.sh",
     "install:ios": "bash scripts/install.sh ios",
     "install:android": "bash scripts/install.sh android",
@@ -30,6 +31,7 @@
     "deps:restore": "bash scripts/restore-build-deps.sh"
   },
   "dependencies": {
+    "aec-mic": "file:./modules/aec-mic",
     "@agentscope-ai/agentscope": "^0.0.15",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@siteed/sherpa-onnx.rn": "latest",

@@ -109,8 +109,11 @@
     }
   },
   "vad": {
-    "endpointMs": 600,
+    "endpointMs": 400,
     "sensitivity": "medium",
     "maxSpeechMs": 15000
+  },
+  "aec": {
+    "enabled": false
   }
 }

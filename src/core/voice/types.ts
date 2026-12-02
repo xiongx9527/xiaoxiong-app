@@ -19,8 +19,10 @@ export type VoiceEventType =
   | 'speechEnd' // VAD 检测到语音结束
   | 'asrPartial' // ASR 中间结果
   | 'asrFinal' // ASR 最终结果
+  | 'bargeInText' // 插话识别文字（播报期间，独立通道，不入定稿队列）
   | 'llmStart' // LLM 开始生成
-  | 'llmDelta' // LLM 流式增量
+  | 'llmThinking' // LLM 思考链增量（仅模型返回 thinking 时才有）
+  | 'llmDelta' // LLM 流式增量（正文）
   | 'llmDone' // LLM 生成结束
   | 'ttsStart' // TTS 开始播报
   | 'ttsEnd' // TTS 播报结束
@@ -55,6 +57,8 @@ export interface IVad {
   feedAudio(pcm: Int16Array): void;
   onSpeechStart(cb: () => void): void;
   onSpeechEnd(cb: (segment: Int16Array) => void): void;
+  /** 插话模式：提高阈值、多帧确认，过滤 TTS 残留回声（可选） */
+  setBargeInMode?(on: boolean): void;
 }
 
 /** 语音识别适配器（端侧或 API） */

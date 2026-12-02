@@ -143,8 +143,10 @@ export const config: AppConfig = {
   ttsTimeoutMs: injected.ttsTimeoutMs ?? 20000,
   asrTimeoutMs: injected.asrTimeoutMs ?? 10000,
   slowPromptMs: {
-    asr: injected.slowPromptMs?.asr ?? 1500,
-    llm: injected.slowPromptMs?.llm ?? 2000,
+    // ASR 慢提示关闭：识别中不播「正在识别中」，只在失败时播「没听清」，避免两种声音叠加
+    asr: injected.slowPromptMs?.asr ?? 0,
+    // LLM 正常回复常需 2-4s，2s 阈值太短会频繁误播「让我想想」；调大到 6s
+    llm: injected.slowPromptMs?.llm ?? 6000,
     tts: injected.slowPromptMs?.tts ?? 1500,
   },
   builtins: injected.builtins ?? { location: true, time: true },

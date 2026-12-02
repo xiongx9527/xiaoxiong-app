@@ -14,7 +14,7 @@ import { createAudioPlayer, setAudioModeAsync, setIsAudioActiveAsync, type Audio
 import * as Speech from 'expo-speech';
 import { getLocale } from '../i18n';
 import { setRemoteTtsPlayer } from '../factory';
-import { setSoothePlayer } from './sootheSounds';
+import { setSoothePlayer, playAudioFile } from './sootheSounds';
 import { setAudioSessionImpl } from './audioSession';
 import { setSystemTtsImpl } from '../voice/adapters/ttsAdapters';
 
@@ -83,8 +83,9 @@ export function installPlayers(): void {
   if (installed) return;
   installed = true;
 
-  // 远程 TTS（字符串 URI）
-  setRemoteTtsPlayer(async (uri: string) => { await playSource(uri); });
+  // 远程 TTS（字符串 URI）：用 react-native-sound 绝对路径播放，
+  // 避开 expo-audio 在 iOS 16 上的 OSStatus 2003329396 / 超时问题
+  setRemoteTtsPlayer(async (uri: string) => { await playAudioFile(uri); });
   // 静态安抚音（Metro 资源 ID）
   setSoothePlayer(async (source: string) => { await playSource(source); });
   // 系统 TTS 兜底
@@ -96,7 +97,9 @@ export function installPlayers(): void {
       await setAudioModeAsync({
         playsInSilentMode: true,
         allowsRecording: opts.category === 'record' || opts.category === 'playAndRecord',
-        interruptionMode: opts.mixWithOthers === true ? 'duckOthers' : 'doNotMix',
+        // iOS 16 上 duckOthers/doNotMix 在 playAndRecord↔playback 切换时报
+        // OSStatus 2003329396；统一用 mixWithOthers 最稳
+        interruptionMode: 'mixWithOthers',
       });
     },
     setActive: async () => {

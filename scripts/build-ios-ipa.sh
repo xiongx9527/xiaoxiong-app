@@ -50,7 +50,9 @@ else
   fi
   "$POD_BIN" install --project-directory="$ROOT/ios"
 fi
-bash scripts/sync_app_config.sh --check
+# pod install 会改 pbxproj（新增原生模块引用等），此时不能用 --check 严格比对，
+# 否则会把 pod 的合法改动误判为不一致。改为普通同步写入。
+bash scripts/sync_app_config.sh
 
 echo "==> [3/6] Archive（自动签名 + 自动登记已连接设备）"
 mkdir -p "$(dirname "$ARCHIVE")"

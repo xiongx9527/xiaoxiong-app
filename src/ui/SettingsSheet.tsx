@@ -15,6 +15,9 @@ import { setBgMode, setBgImage, getBgImage, useBgMode, onBgModeChange, getGlowIn
 import * as ImagePicker from 'expo-image-picker';
 import { setOrbImage, getOrbImage, useOrbImage } from '../core/orbConfig';
 import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
+import { isThinkEnabled, setThinkEnabled, onThinkChange } from '../core/thinkConfig';
+import { isAecEnabled, setAecEnabled, onAecChange } from '../core/aecConfig';
+import { useLlmConfig, setLlmConfig, LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS } from '../core/llmConfig';
 import {
   getVadConfig, setVadConfig, onVadConfigChange, useVadConfig,
   VAD_ENDPOINT_OPTIONS, VAD_SENSITIVITY_OPTIONS, VAD_MAX_OPTIONS,
@@ -31,9 +34,14 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [fontColorKey, setFontColorKey] = useState(getFontColorKey());
   const [fontWeightKey, setFontWeightKey] = useState(getFontWeightKey());
   const [debug, setDebugState] = useState(isDebug());
+  const [deepThink, setDeepThinkState] = useState(isThinkEnabled());
+  const [aecEnabled, setAecState] = useState(isAecEnabled());
   const vad = useVadConfig();
+  const llmCfg = useLlmConfig();
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
   useEffect(() => onDebugChange(() => setDebugState(isDebug())), []);
+  useEffect(() => onThinkChange(() => setDeepThinkState(isThinkEnabled())), []);
+  useEffect(() => onAecChange(() => setAecState(isAecEnabled())), []);
   const bgMode = useBgMode();
   const [glowIntensity, setGlowIntensityState] = useState<GlowIntensity>(getGlowIntensity());
   useEffect(() => onBgModeChange(() => setGlowIntensityState(getGlowIntensity())), []);
@@ -89,9 +97,12 @@ export function SettingsSheet({ visible, onClose }: Props) {
   };
 
   /** 设置行：左侧标签，右侧选项 */
-  const SettingRow = ({ label, children, column }: { label: string; children: React.ReactNode; column?: boolean }) => (
+  const SettingRow = ({ label, hint, children, column }: { label: string; hint?: string; children: React.ReactNode; column?: boolean }) => (
     <View style={[styles.row, column && styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
-      <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{label}</Text>
+      <View style={{ flexShrink: 1 }}>
+        <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{label}</Text>
+        {hint ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{hint}</Text> : null}
+      </View>
       <View style={styles.rowRight}>{children}</View>
     </View>
   );
@@ -107,7 +118,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
           onPress={() => onSelect(sec * 1000)}
           style={[styles.chip, selectedChip(value === ms)]}
         >
-          <Text style={[styles.chipText, chipText(value === ms)]}>{sec}s</Text>
+          <Text style={[styles.chipText, chipText(value === ms)]}>{sec}{t('unit.s')}</Text>
         </TouchableOpacity>
         );
       })}
@@ -346,27 +357,27 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
         {/* 唤醒设置 */}
         <Group title={t('settings.groupWake')} defaultOpen={false}>
-          <SettingRow label={t('settings.wakePrompt')}>
+          <SettingRow label={t('settings.wakePrompt')} hint={t('settings.wakePromptHint')}>
             <SecondChips value={wake.promptMs} onSelect={ms => { void setWakeConfig(ms, wake.exitMs).catch(() => undefined); }} />
           </SettingRow>
-          <SettingRow label={t('settings.wakeExit')}>
+          <SettingRow label={t('settings.wakeExit')} hint={t('settings.wakeExitHint')}>
             <SecondChips value={wake.exitMs} onSelect={ms => { void setWakeConfig(wake.promptMs, ms).catch(() => undefined); }} />
           </SettingRow>
         </Group>
 
         {/* VAD 设置 */}
         <Group title={t('settings.groupVad')} defaultOpen={false}>
-          <SettingRow label={t('settings.vadEndpoint')}>
+          <SettingRow label={t('settings.vadEndpoint')} hint={t('settings.vadEndpointHint')}>
             <View style={styles.chips}>
               {VAD_ENDPOINT_OPTIONS.map(ms => (
                 <TouchableOpacity key={ms} onPress={() => { void setVadConfig({ endpointMs: ms }).catch(() => undefined); }}
                   style={[styles.chip, selectedChip(vad.endpointMs === ms)]}>
-                  <Text style={[styles.chipText, { ...chipText(vad.endpointMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms}ms</Text>
+                  <Text style={[styles.chipText, { ...chipText(vad.endpointMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms}{t('unit.ms')}</Text>
                 </TouchableOpacity>
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadSensitivity')}>
+          <SettingRow label={t('settings.vadSensitivity')} hint={t('settings.vadSensitivityHint')}>
             <View style={styles.chips}>
               {VAD_SENSITIVITY_OPTIONS.map(sens => (
                 <TouchableOpacity key={sens} onPress={() => { void setVadConfig({ sensitivity: sens }).catch(() => undefined); }}
@@ -378,12 +389,76 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadMax')}>
+          <SettingRow label={t('settings.vadMax')} hint={t('settings.vadMaxHint')}>
             <View style={styles.chips}>
               {VAD_MAX_OPTIONS.map(ms => (
                 <TouchableOpacity key={ms} onPress={() => { void setVadConfig({ maxSpeechMs: ms }).catch(() => undefined); }}
                   style={[styles.chip, selectedChip(vad.maxSpeechMs === ms)]}>
-                  <Text style={[styles.chipText, { ...chipText(vad.maxSpeechMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms / 1000}s</Text>
+                  <Text style={[styles.chipText, { ...chipText(vad.maxSpeechMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms / 1000}{t('unit.s')}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.aec')} hint={t('settings.aecHint')}>
+            <Switch
+              value={aecEnabled}
+              onValueChange={(v) => { void setAecEnabled(v).then(() => setAecState(v)).catch(() => undefined); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={aecEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.vadFailPrompt')} hint={t('settings.vadFailPromptHint')}>
+            <Switch
+              value={vad.failurePromptEnabled}
+              onValueChange={(v) => { void setVadConfig({ failurePromptEnabled: v }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={vad.failurePromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+        </Group>
+
+        {/* 推理设置 */}
+        <Group title={t('settings.groupThink')} defaultOpen={false}>
+          <SettingRow label={t('settings.deepThink')} hint={t('settings.deepThinkHint')}>
+            <Switch
+              value={deepThink}
+              onValueChange={(v) => { void setThinkEnabled(v).then(() => setDeepThinkState(v)).catch(() => undefined); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={deepThink ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.llmSlowOn')} hint={t('settings.llmSlowOnHint')}>
+            <Switch
+              value={llmCfg.slowPromptEnabled}
+              onValueChange={(v) => { void setLlmConfig({ slowPromptEnabled: v }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.slowPromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.llmErrorOn')} hint={t('settings.llmErrorOnHint')}>
+            <Switch
+              value={llmCfg.errorPromptEnabled}
+              onValueChange={(v) => { void setLlmConfig({ errorPromptEnabled: v }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.errorPromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.llmSlowMs')}>
+            <View style={styles.chips}>
+              {LLM_SLOW_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setLlmConfig({ slowPromptMs: ms }); }}
+                  style={[styles.chip, selectedChip(llmCfg.slowPromptMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(llmCfg.slowPromptMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms / 1000}{t('unit.s')}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.llmTimeout')}>
+            <View style={styles.chips}>
+              {LLM_TIMEOUT_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setLlmConfig({ llmTimeoutMs: ms }); }}
+                  style={[styles.chip, selectedChip(llmCfg.llmTimeoutMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(llmCfg.llmTimeoutMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{ms / 1000}{t('unit.s')}</Text>
                 </TouchableOpacity>
               ))}
             </View>

@@ -1,0 +1,259 @@
+/**
+ * 流式 ASR（边识别边上传）：走语音服务的 WebSocket /voice/v1/ws/inference。
+ *
+ * 协议来源：app-product/xiaoxiong-app/contracts/README.md「对外 WS 实时接口」
+ * （线上 /docs/ws 从同一章节抽取）。文本帧为 JSON，由 header.action 驱动；
+ * 二进制帧为音频（16k / 16bit / 单声道）。
+ *
+ *   C→S run-task   { header:{action:'run-task'}, payload:{task:'asr', model?, provider?, parameters} }
+ *   S→C task-started
+ *   C→S 二进制音频帧（首帧带 WAV 头，之后裸 PCM）
+ *   C→S finish-task
+ *   S→C result-generated { payload.output.sentence.text }（可多条 partial）
+ *   S→C task-finished
+ *   S→C task-failed（不关连接，但本实现每任务新连接，简单可靠）
+ */
+
+import type { ApiEndpointConfig } from '../../../config';
+
+type Callbacks = {
+  /** isFinal=true 表示 task-finished，text 为整轮定稿 */
+  onPartial: (text: string, isFinal: boolean) => void;
+  onError?: (e: Error) => void;
+};
+
+const OPEN_TIMEOUT_MS = 8000;
+const FINISH_TIMEOUT_MS = 3000;
+const MAX_RECONNECT = 2;      // 建连失败最多重试 2 次（共 3 次尝试）
+const RECONNECT_BASE_MS = 400; // 退避基数：400 / 800ms
+
+export class StreamingAsr {
+  private ws: WebSocket | null = null;
+  private started = false;
+  private finished = false;
+  private accumulated = '';
+  /** 第一帧带 WAV 头，后续帧裸 PCM；与调用方无关，内部保证只加一次 */
+  private frameSent = false;
+  /** task-started 之前到达的 PCM 先缓冲，避免开口即说被吞掉 */
+  private pending: Int16Array[] = [];
+  private openTimer: ReturnType<typeof setTimeout> | null = null;
+  private finishTimer: ReturnType<typeof setTimeout> | null = null;
+  private finalResolve: ((text: string) => void) | null = null;
+  private disposed = false;
+
+  constructor(private readonly cfg: ApiEndpointConfig) {}
+
+  get isStarted(): boolean { return this.started; }
+
+  private clearOpenTimer(): void {
+    if (this.openTimer) { clearTimeout(this.openTimer); this.openTimer = null; }
+  }
+
+  /** 建立连接并发 run-task，等待 task-started 后 resolve；失败按退避重试 */
+  async open(cb: Callbacks): Promise<void> {
+    const httpBase = this.cfg.baseUrl.replace(/\/$/, '');
+    const base = httpBase.replace(/^http/, 'ws');
+    // 文档：API-Key 走 query 参数（浏览器 WebSocket 不能带自定义头）
+    // 端点固定为 /voice/v1/ws/inference（baseUrl 已含 /voice/v1 前缀）
+    const key = this.cfg.apiKey ? `?api_key=${encodeURIComponent(this.cfg.apiKey)}` : '';
+    const url = `${base}/ws/inference${key}`;
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt <= MAX_RECONNECT; attempt++) {
+      if (this.disposed) throw new Error('ASR WS 已关闭');
+      const isLast = attempt === MAX_RECONNECT;
+      try {
+        // 中间尝试静默，只有最后一次失败才上报，避免 base_url 不可用时刷屏报错
+        await this.connectOnce(url, cb, !isLast);
+        return;
+      } catch (e) {
+        lastErr = e as Error;
+        if (!isLast) {
+          await new Promise<void>(resolve => setTimeout(() => resolve(), RECONNECT_BASE_MS * (attempt + 1)));
+        }
+      }
+    }
+    // 最终失败：统一上报一次
+    cb.onError?.(lastErr ?? new Error('ASR WS 连接失败'));
+    throw lastErr ?? new Error('ASR WS 连接失败');
+  }
+
+  private connectOnce(url: string, cb: Callbacks, silent: boolean): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      // 重试前清掉上一次可能仍在 CONNECTING 的旧连接，避免其迟到回调干扰
+      if (this.ws) { try { this.ws.close(); } catch { /* ignore */ } this.ws = null; }
+      this.started = false;
+      this.accumulated = '';
+      this.frameSent = false;
+      this.pending = [];
+      const ws = new WebSocket(url);
+      (ws as unknown as { binaryType: string }).binaryType = 'arraybuffer';
+      this.ws = ws;
+      let settled = false;
+
+      this.openTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          const e = new Error('ASR WS 建立超时');
+          if (!silent) cb.onError?.(e);
+          reject(e);
+        }
+      }, OPEN_TIMEOUT_MS);
+
+      ws.onopen = () => {
+        ws.send(JSON.stringify({
+          header: { action: 'run-task', task_id: `asr-${Date.now()}` },
+          payload: {
+            task: 'asr',
+            // model / provider 都不传，完全沿用服务端全局 STT_PROVIDER / STT_UPSTREAM_MODEL。
+            // 传内置模型名（如 sensevoice-small）给 DashScope 会报 model_not_found。
+            // interim_results=true：非流式上游也会每秒定时重识别并回中间稿（滚动全量），
+            // 实现「边说边显示」。流式上游本来就推中间稿，这个参数对它无影响。
+            parameters: { sample_rate: 16000, format: 'wav', interim_results: true },
+          },
+        }));
+      };
+
+      ws.onmessage = (ev: WebSocketMessageEvent) => {
+        const raw = ev.data;
+        if (typeof raw !== 'string') return; // 二进制是 TTS，忽略
+        let msg: {
+          header?: { action?: string; error_code?: string; error_message?: string };
+          payload?: {
+            output?: { sentence?: { text?: string }; text?: string };
+          };
+        };
+        try { msg = JSON.parse(raw); } catch { return; }
+        const action = msg.header?.action;
+
+        if (action === 'task-started') {
+          this.started = true;
+          if (this.openTimer) { clearTimeout(this.openTimer); this.openTimer = null; }
+          // flush 缓冲帧：不丢掉「唤醒后立即说话」的开头
+          const pending = this.pending;
+          this.pending = [];
+          for (const pcm of pending) this.sendFrame(pcm);
+          settled = true;
+          resolve();
+        } else if (action === 'result-generated') {
+          // 文档：ASR 文本在 payload.output.sentence.text；兼容扁平 output.text
+          const t = msg.payload?.output?.sentence?.text ?? msg.payload?.output?.text ?? '';
+          if (t) {
+            // 文档：result-generated 是「当前累计的整段识别文本」（滚动全量），
+            // 新结果直接覆盖旧结果，绝不追加——否则「今天天气」+「今天天气怎么样？」会被拼在一起。
+            this.accumulated = t;
+            cb.onPartial(this.accumulated, false);
+          }
+        } else if (action === 'task-finished') {
+          this.finished = true;
+          cb.onPartial(this.accumulated, true);
+          this.settleFinish();
+        } else if (action === 'task-failed') {
+          const e = new Error(msg.header?.error_message || msg.header?.error_code || 'ASR 任务失败');
+          cb.onError?.(e);
+        if (!settled) { settled = true; this.clearOpenTimer(); reject(e); }
+        else this.settleFinish();
+        }
+        // task-started 的 streaming:'duplex' / pong 等无需处理
+      };
+
+      ws.onerror = () => {
+        const e = new Error('ASR WebSocket 连接错误');
+        if (!silent) cb.onError?.(e);
+        if (!settled) { settled = true; this.clearOpenTimer(); reject(e); }
+      };
+
+      ws.onclose = () => {
+        this.clearOpenTimer();
+        if (!this.finished && this.started) {
+          // 服务端提前关连接：把已有结果当定稿交给上层，避免卡死
+          this.finished = true;
+          cb.onPartial(this.accumulated, true);
+          this.settleFinish();
+        }
+        if (!settled) { settled = true; reject(new Error('ASR WS 关闭')); }
+      };
+    });
+  }
+
+  /**
+   * 逐帧喂入 PCM。task-started 之前先缓冲，之后按「首帧 WAV 头 + 后续裸 PCM」发送。
+   */
+  feed(pcm: Int16Array): void {
+    if (!this.started) { this.pending.push(pcm); return; }
+    this.sendFrame(pcm);
+  }
+
+  private sendFrame(pcm: Int16Array): void {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const bytes = !this.frameSent
+      ? pcmToWavBytes(pcm, 16000)
+      : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    this.frameSent = true;
+    ws.send(bytes.buffer as ArrayBuffer);
+  }
+
+  /** 结束本次识别，返回定稿文本（等待 task-finished，带超时兜底） */
+  finish(): Promise<string> {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !this.started) {
+      return Promise.resolve(this.accumulated);
+    }
+    return new Promise<string>((resolve) => {
+      this.finalResolve = resolve;
+      ws.send(JSON.stringify({ header: { action: 'finish-task' }, payload: {} }));
+      this.finishTimer = setTimeout(() => this.settleFinish(), FINISH_TIMEOUT_MS);
+    });
+  }
+
+  private settleFinish(): void {
+    if (this.finishTimer) { clearTimeout(this.finishTimer); this.finishTimer = null; }
+    const resolve = this.finalResolve;
+    this.finalResolve = null;
+    resolve?.(this.accumulated);
+  }
+
+  /** 一次性识别一段 PCM（插话用；内部自建连接，不与主连接互相干扰） */
+  async transcribeSegment(pcm: Int16Array): Promise<string> {
+    await this.open({ onPartial: () => undefined, onError: () => undefined });
+    this.feed(pcm);
+    const text = await this.finish();
+    this.close();
+    return text;
+  }
+
+  close(): void {
+    this.disposed = true;
+    this.clearOpenTimer();
+    if (this.finishTimer) { clearTimeout(this.finishTimer); this.finishTimer = null; }
+    try { this.ws?.close(); } catch { /* ignore */ }
+    this.ws = null;
+    this.started = false;
+    this.finished = false;
+    this.accumulated = '';
+    this.frameSent = false;
+    this.pending = [];
+    this.finalResolve = null;
+  }
+}
+
+/** Int16 PCM → WAV（16k mono）字节，带 RIFF 头 */
+function pcmToWavBytes(pcm: Int16Array, sampleRate: number): Uint8Array {
+  const header = 44;
+  const bytes = pcm.length * 2;
+  const buf = new ArrayBuffer(header + bytes);
+  const view = new DataView(buf);
+  const str = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  str(0, 'RIFF'); view.setUint32(4, 36 + bytes, true);
+  str(8, 'WAVE'); str(12, 'fmt '); view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, bytes, true);
+  let off = header;
+  for (let i = 0; i < pcm.length; i++, off += 2) view.setInt16(off, pcm[i], true);
+  return new Uint8Array(buf);
+}

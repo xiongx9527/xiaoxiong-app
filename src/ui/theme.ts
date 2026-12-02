@@ -16,6 +16,7 @@ export interface ThemeTokens {
   accent2: string;
   accentRgb: string;
   speaking: string;
+  error: string;
   text: string;
   textDim: string;
   textMuted: string;
@@ -57,6 +58,7 @@ function buildTokens(mode: ThemeMode): ThemeTokens {
     accent2: c.accent2,
     accentRgb: c.accentRgb,
     speaking: mode === 'teal' ? '#5cd6b2' : c.accent2,
+    error: '#ff6b6b',
     text: custom ?? '#e8eaf6',
     textDim: custom ? withAlpha(custom, 0.78) : '#9aa1bd',
     textMuted: custom ? withAlpha(custom, 0.6) : '#8b91ab',

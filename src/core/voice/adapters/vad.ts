@@ -32,8 +32,16 @@ export class SileroVad implements IVad {
   private voicedMs = 0;  // 本句累积说话时长（含中间停顿，超时强制提交）
   private noiseFloor = 0; // 自适应噪声基线（环境底噪）
   private voiceFrames = 0; // 连续超阈值帧数（确认语音开始）
+  private bargeInMode = false; // 插话模式：播报期间提高阈值，过滤 TTS 残留回声
 
   constructor(private readonly options: VadOptions) {}
+
+  setBargeInMode(on: boolean): void {
+    this.bargeInMode = on;
+    this.voiceFrames = 0;
+    this.voiced = false;
+    this.buffer = [];
+  }
 
   async start(): Promise<void> {
     this.running = true;
@@ -62,8 +70,10 @@ export class SileroVad implements IVad {
     if (this.noiseFloor === 0) this.noiseFloor = rms;
     else if (rms < this.noiseFloor * 1.5) this.noiseFloor = this.noiseFloor * 0.98 + rms * 0.02;
     const margin = vadThresholdMargin(); // 灵敏度决定的余量
-    const startThreshold = Math.max(this.noiseFloor * 2 + margin, margin + 80); // 语音开始：高阈值
-    const endThreshold = Math.max(this.noiseFloor * 1.4 + margin * 0.5, margin * 0.5 + 40); // 语音结束：低阈值（滞回）
+    // 插话模式阈值 ×1.6：播报期间系统 AEC 已消除大部分回声，残留用更高阈值过滤
+    const bargeFactor = this.bargeInMode ? 1.6 : 1;
+    const startThreshold = Math.max(this.noiseFloor * 2 + margin, margin + 80) * bargeFactor; // 语音开始：高阈值
+    const endThreshold = Math.max(this.noiseFloor * 1.4 + margin * 0.5, margin * 0.5 + 40) * bargeFactor; // 语音结束：低阈值（滞回）
     // 滞回判定：未说话时用高阈值确认开始，说话中用低阈值确认结束，避免噪音抖动
     const isVoiced = this.voiced ? rms > endThreshold : rms > startThreshold;
     vadStats.chunks++;
@@ -75,7 +85,9 @@ export class SileroVad implements IVad {
       this.silenceMs = 0;
       this.voicedMs += chunkMs;
       this.voiceFrames++;
-      if (!this.voiced && this.voiceFrames >= 3) { this.voiced = true; this.buffer = []; this.voicedMs = 0; this.startCb?.(); }
+      // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
+      const confirmFrames = this.bargeInMode ? 5 : 3;
+      if (!this.voiced && this.voiceFrames >= confirmFrames) { this.voiced = true; this.buffer = []; this.voicedMs = 0; this.startCb?.(); }
       if (this.voiced) this.buffer.push(pcm);
     } else if (this.voiced && this.buffer.length > 0) {
       this.silenceMs += chunkMs;

@@ -90,24 +90,75 @@ export function setSoundDebug(cb: (m: string) => void): void { debugSound = cb; 
 
 export function setSoothePlayer(p: Player): void { player = p; }
 
-// react-native-sound 直接从 app bundle 根目录播放（Sound.MAIN_BUNDLE）
+// react-native-sound 用绝对路径加载（MAIN_BUNDLE 常量在 iOS 上找不到）
 Sound.setCategory('Playback', true);
-function playMainBundle(fileName: string): Promise<void> {
+
+/** 音频资源可能被放到两个位置：Xcode 资源引用 / sounds/，或 Metro bundle / assets/assets/sounds/ */
+function candidatePaths(fileName: string): string[] {
+  const base = Paths.bundle.uri.replace(/\/$/, '');
+  return [
+    `${base}/sounds/${fileName}`,                 // Xcode 资源文件夹引用（6 个唤醒/告别音）
+    `${base}/assets/assets/sounds/${fileName}`,   // Metro require 打进 bundle 的资源
+  ];
+}
+
+/** 依次尝试候选路径，第一个能加载并播放成功即 resolve */
+function playFromCandidates(fileName: string, paths: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
-    // 用绝对路径加载：MAIN_BUNDLE 常量在 iOS 上找不到，拼 Paths.bundle.uri + /sounds/
-    const absPath = `${Paths.bundle.uri}/sounds/${fileName}`;
-    debugSound?.(`try=${absPath}`);
-    const s = new Sound(absPath, '', (err) => {
-      if (err) {
-        debugSound?.(`LOAD-ERR ${fileName}: ${err?.code ?? err?.message ?? String(err)}`);
-        reject(err);
+    const tryNext = (i: number) => {
+      if (i >= paths.length) {
+        debugSound?.(`ALL-LOAD-ERR ${fileName}`);
+        reject(new Error(`音频加载失败: ${fileName}`));
         return;
       }
-      debugSound?.(`LOADED ${fileName} dur=${s.getDuration()}`);
+      const absPath = paths[i];
+      debugSound?.(`try=${absPath}`);
+      const s = new Sound(absPath, '', (err) => {
+        if (err) {
+          debugSound?.(`LOAD-ERR ${fileName}: ${err?.code ?? err?.message ?? String(err)}`);
+          s.release();
+          tryNext(i + 1);
+          return;
+        }
+        debugSound?.(`LOADED ${fileName} dur=${s.getDuration()}`);
+        s.play((success) => {
+          s.release();
+          debugSound?.(`PLAY-${success ? 'OK' : 'FAIL'} ${fileName}`);
+          if (success) resolve();
+          else tryNext(i + 1); // 播放失败也尝试下一个路径
+        });
+      });
+    };
+    tryNext(0);
+  });
+}
+
+function playMainBundle(fileName: string): Promise<void> {
+  return playFromCandidates(fileName, candidatePaths(fileName));
+}
+
+/** 当前正在播放的 Sound（用于 stopAudioFile 中断） */
+let currentSound: Sound | null = null;
+/** 停止当前文件播放（唤醒词打断时调用） */
+export function stopAudioFile(): void {
+  if (currentSound) {
+    try { currentSound.stop(); currentSound.release(); } catch { /* ignore */ }
+    currentSound = null;
+  }
+}
+
+/** 用绝对路径播放任意音频文件（远程 TTS 写出的临时 wav） */
+export function playAudioFile(absPath: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    debugSound?.(`playFile=${absPath}`);
+    const s = new Sound(absPath, '', (err) => {
+      if (err) { s.release(); reject(err); return; }
+      currentSound = s;
       s.play((success) => {
+        if (currentSound === s) currentSound = null;
         s.release();
-        debugSound?.(`PLAY-${success ? 'OK' : 'FAIL'} ${fileName}`);
-        if (success) resolve(); else reject(new Error('播放失败'));
+        // 被 stop 中断（success=false）按正常结束处理，不当作错误
+        if (success) resolve(); else resolve();
       });
     });
   });
