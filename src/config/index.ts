@@ -140,7 +140,7 @@ export const config: AppConfig = {
   slowPromptRepeat: injected.slowPromptRepeat ?? 2,
   slowPromptCapMs: injected.slowPromptCapMs ?? 6000,
   llmTimeoutMs: injected.llmTimeoutMs ?? 12000,
-  ttsTimeoutMs: injected.ttsTimeoutMs ?? 20000,
+  ttsTimeoutMs: injected.ttsTimeoutMs ?? 30000,
   asrTimeoutMs: injected.asrTimeoutMs ?? 10000,
   slowPromptMs: {
     // ASR 慢提示关闭：识别中不播「正在识别中」，只在失败时播「没听清」，避免两种声音叠加

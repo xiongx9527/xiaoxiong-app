@@ -171,3 +171,462 @@ npm run deps:restore     # 恢复 sherpa 库 + Hermes tarball → pod install �
 npm run build:ios:ipa    # 完整构建（原生改动后需要）
 npm run build:js:fast    # 快速构建（仅 JS/资源改动，秒级）
 ```
+
+## 语音会话状态机（2026-12-02 收敛）
+
+### 主 phase（单一事实源，session 权威）
+`VoiceSession` 的 `phase` 是唯一阶段来源；App 只镜像，不再用 events 重算第二套状态。
+7 个阶段：`preparing | failed | idle | wake | listening | thinking | answering | done`
+- `speaking` 已合并进 `answering`；播报进度由 `ttsStatus`（preparing/speaking/done/failed）子状态表达
+- `done` 是回答终态（短暂但可观察，约 400ms）：LLM 首次吐字→`answering`，播报结束（成功/失败）或思考失败（LLM 调用失败）→`done`→出栈或回 `listening`
+- 识别失败（ASR）不算回答流程：提示后继续听（回 `listening`），不进 `done`
+- 事件映射（`App.tsx phaseFromEvent`）：`llmStart → thinking`，`llmDelta/ttsStart → answering`，`answerDone → done`，`ttsEnd/bargeIn/ready → idle`；`asrFinal/queued` **不驱动 phase**（queued 事件只更新排队数，识别后的 phase 由 `processText` 的 `setPhase('thinking')` 驱动）
+
+### 子状态
+- `listening` 子状态三级递进（`asrState` 显式枚举，调试面板显示）：
+  - `collecting` 采集中：麦克风开着但用户未说话（`!speechActive && !recognizing`）
+  - `recognizing` ASR识别中：VAD 检测到语音（`speechStart`）或 ASR 在途
+  - `success` / `failed` ASR识别成功/失败：成功→入队；失败→回采集中继续听
+  - 另有 `idleStage`（还在吗/退下两段静音计时，由 `IdleExitMonitor` 管理）
+- `thinking`：无额外子状态
+- `answering`：`ttsStatus`（播报进度）、`ducking`（播报门控）、`bargeIn`（插话，排队处理）
+
+### 插话与排队
+- **AEC 与插话的互相影响**（两个开关，默认都开）：
+  - AEC 关 → 播报声会混进麦克风，播报期间**不喂 VAD**（否则播报声被当成插话），只能靠 KWS 唤醒词打断
+  - AEC 开 → 系统消除回声，播报期间可检测插话；但仍需「允许插话」开关也开
+  - 「允许插话」关 → 思考/播报期间都不检测插话
+  - 一句话：**思考期插话只需「允许插话」；播报期插话要「允许插话」+ AEC 都开**
+- 插话识别成功 → 入队不打断当前流程，主 phase 保持 thinking/answering，「我说」框右上角显示排队数
+- 队列 `pendingUtterances`（长度设置 3/5/8/10，默认 5，超了丢最早）；`queued` 事件只更新排队数，不驱动 phase
+- **出栈时机**：当前流程正常完成（`notifySpeechDone`）或异常完成（`endRoundOnError`）后，`drainIfIdle(force)` 取队首 → `asrFinal` 刷新「我说」→ `processText()` 直接升级为 thinking→answering 正流程（无 queued 主 phase）
+- `processText(text)` 是出队后的正流程（LLM→TTS），新流程与插话出栈共用
+
+### 空闲退下（IdleExitMonitor）
+`src/core/session/idleExit.ts` 独立状态机，只监听「还在吗/退下」两段静音：
+- stage0→静音1(promptMs)→播「还在吗」→stage2→静音2(exitMs)→播「再见」退下
+- 任意状态变化（说话/识别/回答/播报门控）都由 `sync()` 统一 arm/cancel，两段一起清零重来
+- 调试面板显示 `idle:stageN 还在吗Xs 退下Ys can:Y/N`
+
+### 服务端契约（重要）
+ASR/LLM/TTS **一律不传 model/provider/voice**，全部沿用服务端 DashScope 全局配置；硬编码模型名（sensevoice-small / deepseek-flash）或 Edge 音色（zh-CN-XiaoxiaoNeural）会报 `model_not_found` 或播报失败。WS 优先、HTTP 兜底。
+
+### 多入口（流程起点不唯一）
+状态机不是单线从 preparing 一路走到底，不同流程从不同阶段进入：
+- 启动/准备流程：从 `preparing` 开始（App 启动加载 KWS）
+- 唤醒流程：从 `wake` 开始（KWS 命中「你好小熊」）
+- 按键说话：从 `listening` 开始（点头像 pushToTalk，跳过 wake）
+- 插话流程：从并行的 `listening` 开始（thinking/answering 期间 VAD 检测，入队）
+- 识别后处理：从 `listening` 识别成功后入队（`enqueueUtterance()`，`drainIfIdle()` 见主流程空闲即出栈）
+
+所有入口最终汇入 `thinking → answering → done` 的正流程；`done` 后检查队列，有则出栈、无则回 `listening`。
+
+### 完整流程图（含所有分支）
+
+```mermaid
+stateDiagram-v2
+    [*] --> preparing: App 启动
+
+    preparing --> idle: KWS 加载成功 / ready
+    preparing --> failed: KWS 加载失败
+    failed --> preparing: 重试
+
+    idle --> wake: KWS 命中「你好小熊」
+    idle --> listening: 点头像(pushToTalk)
+    wake --> listening: 唤醒成功
+
+    state listening {
+        [*] --> 空闲
+        空闲 --> 识别中: speechStart(VAD)
+        识别中 --> 空闲: 识别失败→继续听(asrFinal 空/错误)
+        识别中 --> 入队: 识别成功(enqueueUtterance)
+        空闲 --> 还在吗: 静音1(promptMs 到)
+        还在吗 --> 退下: 静音2(exitMs 到)
+        退下 --> [*]
+    }
+
+    listening --> thinking: 识别成功 + 主流程空闲→drainIfIdle 立即出栈→processText(setPhase thinking)
+    listening --> listening: 识别成功 + 主流程忙(thinking/answering)→留 session 队列、phase 不变、UI 显示排队数
+
+    state thinking {
+        [*] --> LLM生成
+        LLM生成 --> 吐字: onToken 首字
+    }
+
+    thinking --> answering: 首次吐字
+    thinking --> done: LLM 调用失败(endRoundOnError)
+
+    state answering {
+        [*] --> 播报准备: ttsStatus=preparing
+        播报准备 --> 播报中: ttsStatus=speaking
+        播报中 --> 播报完成: 正常播完(ttsEnd)
+        播报中 --> 播报失败: TTS 失败(error:tts)
+        播报中 --> 插话检测: 插话开关开+VAD 检测(handleBargeIn)
+        插话检测 --> 播报中: 识别成功→入 session 队列(主 phase 仍 answering，不打断)
+    }
+
+    answering --> done: 播报结束(成功或失败,completeAnswer)
+
+    state done {
+        [*] --> 完成态: answerDone 事件(约 400ms 可观察)
+    }
+
+    done --> thinking: 队列有→drainIfIdle(force)出队首→(瞬时 queued)→processText
+    done --> listening: 队列无→回听态
+
+    listening --> idle: 点头像/静音退下
+    answering --> idle: 点头像/KWS 打断(interrupt)
+    done --> idle: interrupt
+
+    note right of done
+        done 是回答终态
+        成功/失败都经过
+        识别失败不进 done(继续听)
+    end note
+
+    note left of thinking
+        主流程忙 = phase 在 thinking/answering
+        或 answeringActive=true
+        忙时识别结果留 session 队列、主 phase 不变（UI 显示排队数）
+        闲时/done 后 drainIfIdle 出队首→瞬时 queued→processText
+        queued 只是出栈瞬间的过渡，不是停留阶段
+    end note
+```
+
+**分支要点**：
+- 识别失败（ASR）：listening 内 识别中→空闲，继续听，不进队列、不进 done
+- 识别成功：入 session 队列后由 drainIfIdle 判断——主流程空闲（不在 thinking/answering 且 answeringActive=false）→立即出栈（瞬时经过 queued，只为刷新「我说」文本）→thinking；主流程忙→留队列、主 phase 不变，UI 靠排队数体现
+- 思考失败（LLM）：thinking→done→（队列有则出栈 / 无则回 listening）
+- 播报失败（TTS）：answering 内 播报中→播报失败→done
+- 插话：answering 期间检测到→入 session 队列（主 phase 仍是 answering，不是 answering 子状态）；当前流程 done 后 `drainIfIdle(force)` 出队首→`processText` 升级为正流程（无 queued 主 phase）
+- 任何阶段点头像/KWS 唤醒都可 interrupt→idle
+
+### 子状态机 1：ASR（语音识别）
+
+```mermaid
+stateDiagram-v2
+    [*] --> 未连接: 会话初始化
+
+    state "WS 连接管理" as WS {
+        未连接 --> 连接中: ensureStreamingAsr()
+        连接中 --> 已连接: open + task-started
+        连接中 --> 未连接: onError → 播「没听清」+ 后台重连
+        已连接 --> 未连接: finish()/close()/打断
+        未连接 --> 连接中: 定时重连(scheduleAsrReconnect，网络恢复后连上)
+    }
+
+    已连接 --> 喂音频: listening 阶段逐帧 feed(pcm)
+    喂音频 --> 识别中: VAD speechStart
+    识别中 --> 出部分结果: WS onPartial(isFinal=false) → asrPartial 草稿
+    出部分结果 --> 识别中: 继续说话
+
+    识别中 --> 定稿: speechEnd → finish()
+    定稿 --> 成功: WS 返回文本 或 HTTP 兜底(transcribe)
+    定稿 --> 失败: WS 无结果 + HTTP 超时/错误
+
+    成功 --> 入队: enqueueUtterance(text)
+    失败 --> 继续听: 播「没听清」→ listening(不进队列、不进 done)
+
+    note right of 已连接
+        WS 优先、HTTP 兜底
+        不传 model/provider
+        沿用服务端 DashScope
+    end note
+```
+
+### 子状态机 2：LLM（大模型生成）
+
+```mermaid
+stateDiagram-v2
+    [*] --> 待生成: 识别成功出栈 → thinking
+
+    待生成 --> 生成中: 发起 LLM 请求(aiHandler / llm.generate)
+    生成中 --> 吐字: 首个 onToken → setPhase(answering) + emit llmDelta
+
+    state "生成中" as 生成中 {
+        吐字 --> 持续吐字: 后续 token → llmDelta(按句 speak)
+        持续吐字 --> 吐字: 继续
+    }
+
+    生成中 --> 生成完成: LLM 正常返回 → llmDone(reply)
+    生成中 --> 生成失败: 超时(12s)/异常/返回空 → error:llm
+
+    生成完成 --> 播报: reply 交给 speak() → answering 播报子流程
+    生成失败 --> 完成终态: 播安抚语 + endRoundOnError → done
+
+    吐字 --> 完成终态: 用户打断/新轮次作废(gen 变化)
+
+    note right of 生成中
+        流式 SSE，首 token 即切 answering
+        生成完成不一定播报完成
+        replyDone 由 ttsStart 才置位
+    end note
+```
+
+### 子状态机 3：TTS（语音合成播报）
+
+```mermaid
+stateDiagram-v2
+    [*] --> 待合成: speak(text) 入队
+
+    state "并行合成（每段立即启动）" as 合成 {
+        待合成 --> WS合成中: synthesizeStreamingTts(text)
+        WS合成中 --> HTTP兜底: WS 失败(error/超时)
+        HTTP兜底 --> 合成成功: HTTP 200 返回 WAV
+        WS合成中 --> 合成成功: task-finished 收齐音频帧 → 写临时 WAV
+        WS合成中 --> 合成失败: task-failed / 无音频数据
+        HTTP兜底 --> 合成失败: HTTP 非 200 / 网络错误
+    }
+
+    合成成功 --> 播放排队: playTask 链入 queue(按入队顺序)
+    播放排队 --> 播放中: 前一段播完 + 本段合成就绪 → notifyTtsStart
+    播放中 --> 段完成: onAudio(uri) 播完 → ttsSegmentDone + 喂 watchdog
+
+    段完成 --> 播放排队: 还有后续段
+    段完成 --> 全部完成: pendingSegments=0 → notifyTtsDone → ttsEnd
+
+    播放中 --> 播报失败: TTS error → 系统TTS兜底 / MP3兜底 / error:tts
+    合成失败 --> 播报失败
+
+    播放中 --> 超时: watchdog 30s 未播完 → notifySpeechDone(false)
+    播报失败 --> 完成终态: done
+    超时 --> 完成终态
+    全部完成 --> 完成终态: done
+
+    播放中 --> 被打断: stop()/interrupt() → epoch++ 作废所有段
+
+    note right of 播放排队
+        合成并行、播放串行
+        绝不同时出声
+        WS 优先、HTTP 兜底
+        不传 model/provider/voice
+    end note
+```
+
+### 插话归属规则（全局唯一「正在听」）
+- **同一时间「正在听」永远只有一个**：由 `speechActive`（VAD 语音区间）+ `emit('speechStart')` 表达，不是一个独立主 phase
+- 主 phase 是单值，表达**主流程**：`preparing/idle/wake/listening/thinking/answering/done`
+- 当「正在听」发生时，主流程状态决定它归属：
+  - 主流程空闲（phase=listening）→ 属于**主流程**的听 → 识别成功出栈成新主流程 thinking
+  - 主流程忙（phase=thinking/answering）→ 属于**插话流程**的听 → 识别成功进「排队中」（session 队列）
+- 插话流程只有两个阶段：**正在听**（speechActive）→ **排队中**（pendingUtterances 队列 + `queued` 事件更新排队数）
+- 插话出栈（`drainIfIdle`）→ 升级为新的主流程（phase→thinking→answering→done）
+- 因此 `queued` 不是主 phase 的停留值，而是插话流程的阶段；主流程忙时 phase 保持 thinking/answering 不变
+
+### 插话实时显示
+- 插话识别走 `StreamingAsr.transcribeSegment(pcm, onPartial)`，`onPartial` 在识别过程中实时回传滚动文本
+- session 收到 partial 立即 `emit('bargeInText', partial)` → App 设 `bargeInDraft` 显示「插话：xxx」，不必等入队完成
+- 识别完成入队时再发一次最终文本的 `bargeInText`（覆盖 partial），随后进「排队中」
+- 回声 partial 用 `isPlaybackEcho` 过滤，避免播报声被当成插话显示
+
+### 插话识别失败
+- 插话识别（handleBargeIn）失败时**静默忽略**，不 emit error、不弹提示：插话只是补充，不该打扰主流程
+- 但插话识别过程中已显示的 partial 文字（`bargeInDraft`）仍按 2.5s 超时自动清除
+
+### 识别统一（正常识别 = 插话识别）
+- **只有一个识别入口** `handleUtterance(audio, isBargeIn)`；`handleBargeIn` 已删除
+- 触发识别那一刻看主流程状态决定 isBargeIn（`isBargeInAtTrigger`）：已在识别中（recognizing=true）→ 自己是主流程；phase=thinking/answering 且不在识别中 → 插话
+- 两套识别失败行为不同：正常识别提示「没听清」并继续听；插话失败静默（空 `asrFinal` 只用于清 recognizing/光球，不入队）
+- 识别成功后都 `enqueueUtterance(text, isBargeIn)`：入队即发 `asrFinal`（显示文字到「我说」框 + 清 recognizing），partial 实时显示（插话走 `bargeInText`，正常走 `asrPartial`）
+- **光球识别效果不再要求 phase=listening**：`VoiceOrb` 的 recognizing 优先于 answering，插话识别时光球也显示识别动画
+- 状态不乱变：`asrFinal`/`queued` 事件不驱动主 phase，主 phase 只由 session `setPhase` 经 llmStart/llmDelta/ttsStart/answerDone/ttsEnd 同步
+
+### 插话队列长度设置
+- 「允许插话」开关下可配队列长度：3/5/8/10（`bargeInConfig.ts` 的 `BARGE_IN_QUEUE_OPTIONS`），默认 5，持久化
+- session 的 `enqueueUtterance` 用 `getBargeInQueueLength()` 替换原硬编码 MAX_PENDING，超出丢最早的
+
+### AEC 与插话的门槛关系
+- 默认值：AEC 关闭、插话开启（互不影响的两个开关）
+- AEC 现在真正影响插话检测门槛（feedAudio 的 `canDetectSpeech`）：
+  - `listening`：始终喂 VAD
+  - `thinking`（无播报声）：只需插话开关开
+  - `answering`（有播报声）：需插话开关 **且 AEC 开** 才喂 VAD——否则播报声会被误判成插话，此时只能靠 KWS 唤醒词打断
+
+### 默认值（2026-12-02）
+- `app.config.json`：`aec.enabled=true`、`bargeIn.enabled=true`、`bargeIn.queueLength=5`
+- 两个开关独立，但默认值匹配：都开时播报期间可插话（AEC 消除回声 + 插话开关放行）
+- 用户手动改过的值存 AsyncStorage 优先于配置文件默认
+
+### 自动退下开关
+- 唤醒设置里「自动退下」开关，默认开；关闭用于调试（唤醒后保持听态，不播「还在吗/再见」）
+- `autoExitConfig.ts` 持久化；session 的 `idleExitCheck()` 关闭时直接 `idleMonitor.cancel()`，不安排任何退下计时
+- 关闭时 `wakePromptMs/wakeExitMs` 选项在设置页隐藏
+
+### TTS WS 合成：服务端不发 task-finished（重要）
+- 实测服务端 TTS WS 任务在发完音频帧后**不回 task-finished**（对照实验：不发 finish-task 甚至只回 4 字节空帧）
+- 音频帧实测：finish-task 后约 3.5s 开始密集到达，8.77s 收齐约 17 帧/完整音频，间隔 ≤0.8s；之后 19s/39s 的零星帧是残留
+- 处理：`streamingTts` 用**帧空闲计时**（2.5s 无新帧即 finishWithAudio）兜底，不再死等 task-finished；总超时 30s 时若已有帧也当完成
+- 之前「没声音 + 正在播报却显示正在听」的根因就是死等 task-finished → 30s 超时 reject → 音频被丢弃 + phase 回 listening 但 ttsStatus 留 speaking
+
+### TTS WS 的 WAV 头必须重写（"没声音"根因）
+- 服务端首帧带的 WAV 头只按第一片段大小写（实测 data size=8000，而实际 PCM 有 11 万字节），直接拼接所有帧 → 播放器按头只读 0.17 秒 → **几乎无声**
+- 修复：`streamingTts.finishWithAudio()` 拼接后**按实际 PCM 长度重写 44 字节 WAV 头**（RIFF size=36+pcmLen、data size=pcmLen，采样率/声道/位深从首帧头读取），再写文件
+- 验证：坏 WAV duration 0.17s → 重写后 2.32s（ffprobe 确认）
+
+### 播报状态：成功 vs 失败
+- 合成/播放真正失败才显示「播报失败」；WAV 头坏导致的"无声"不算播放失败，而是合成数据问题，修头后正常播报
+
+### 识别卡死在 recognizing 的修复
+- 根因：ASR 返回空文本（WS 连不上/没听清）或判为播报回声时，原代码直接 return 或 setPhase('idle')，**没清 asrState/recognizing、没发 asrFinal**，导致 UI 卡在「识别中…」、调试 asr:recognizing 不变、ASR 连接不重建
+- 修复：空文本/回声两条路径都 `asrState='failed'; recognizing=false; emit('asrFinal','')` 清 UI 识别态，`setPhase('listening')` + `ensureStreamingAsr()` 回听态重建连接，不进 idle
+
+### 排队文字不显示 + 思考停顿合并（2026-12-03）
+- 排队中的识别文字**不显示到「我说」框**：`enqueueUtterance` 入队只发空 `asrFinal`（清识别态），`drainIfIdle` 出栈时才发带文本的 `asrFinal` 显示
+- VAD 端点静音默认 1200ms（选项 400/800/1200/2000，去掉无用的 200），容忍说话中间的思考停顿
+- VAD 加 800ms 合并窗口：segment 提交后先暂存 pendingSegment，期间又检测到说话（思考后继续说）则把两段音频合并成一段识别，避免「科比」「能力」被切成两句
+- VAD 强制超时提交：持续说话（无静音）时按 maxSpeechMs 提交，避免 buffer 累积到 24 分钟被服务端以 >120s 拒绝
+
+### 播报期间 KWS 唤醒词打断（2026-12-03）
+- 根因：`sootheSounds.ts` 的 `Sound.setCategory('Playback')` 让 TTS 播放时音频会话是 Playback（不录音、不做 AEC），播报声淹没唤醒词，`kws` 实测 22801 次检测只成功 1 次
+- 修复：改为 `Sound.setCategory('PlayAndRecord', false)`——播报时麦克风保持开启，系统 AEC 消除播报声，KWS 能检测到「你好小熊」
+- 风险：PlayAndRecord 默认走听筒，播报音量可能偏小（react-native-sound 的 setCategory 不支持 defaultToSpeaker 参数）；若音量太小需换播放器或改原生
+- KWS 命中回调在播报/思考期会 `tts.stop()` + `interrupt()` + `beginListening()`，逻辑已具备
+
+### 本地干扰过滤（不追求 100%，挡大多数）
+目标：别被设备播放声/外界噪音轻易触发识别。喂给 ASR 前两道本地门控：
+1. `isAudioPlaying()`（sootheSounds 的 currentSound 非空）→ 设备正在播 TTS/提示音，麦克风多是播放声，**不喂 ASR**（KWS 始终喂，唤醒词仍可打断）
+2. VAD 判定：只有 `this.voiced`（已确认说话）或连续 ≥2 帧超阈值（刚开口）才喂 ASR；静音/单帧噪音/环境噪音不喂
+- 插话仍可：播报期间插话走 VAD + handleBargeIn 独立识别，不受第 1 条影响（第 1 条只挡流式 ASR 喂入）
+- 打断后 echo guard：interrupt 和「我在」播完都保持 1.5s ducking，避免播报尾音被识别成乱码
+
+### ASR 本地门控：开头不丢
+- VAD 喂 ASR 的判定放宽回 `this.voiced || isVoiced`（单帧超阈值就喂），保证说话开头「你好」不丢字
+- 干扰过滤不靠卡帧数（会丢字），而靠：device-playing 门控 + echo guard + VAD 自身 3 帧确认 voiced（单帧噪音不会累积成有效语音）
+
+### 排队卡死修复（2026-12-03）
+- 根因：`drainIfIdle` 出栈时设 `answeringActive=true`，但 processText 走了 ASR 接收超时（onError）等异常路径没调 completeAnswer，`answeringActive` 残留 true → `isMainFlowRunning()` 恒 true → 队列永久不出栈（截图 flow:listening/ans:Y/run:Y q:2）
+- 修复三处：① onError 时若 phase 已回 listening/idle 且 answeringActive=true，强制清标记 + completeAnswer；② drainIfIdle 设 answeringActive 时启动 40s answerGuardTimer 兜底，超时强制清+出栈；③ interrupt/ completeAnswer 里清 timer 并清 answeringActive
+- 「我说」框右上角「排队 N」可点击展开，显示排队内容列表（pendingList）；展开态 queueExpanded 在 App 层维护
+
+### VAD 轻声识别阈值（2026-12-03）
+- 现象：声音小就识别不到。调试 `nf:8 thr:230` —— 环境底噪很低时起始阈值被固定下限 `margin+80`(=230 for medium)卡住，轻声 rms 100-200 达不到
+- 修复：下限从 `margin+80` 降到 `margin+30`（medium 180 / high 110），结束阈值下限 `margin*0.5+40`→`+20`；仍保留 `noiseFloor*2+margin` 自适应，抗干扰不退化
+
+### VAD 灵敏度平衡（轻声 vs 外界人声）
+- 矛盾：纯能量阈值无法区分「近处轻声」和「远处外人说话」；降阈值轻声进来但外界人声也进来，升阈值则轻声没
+- 现参数：起始阈值 `max(noiseFloor*2.8 + margin, margin+50)`，medium=200 / high=130；底噪倍数 2→2.8 让「明显高于底噪」才算语音，挡住远处人声
+- 调试看 `thr:` 实时值 + `nf:` 底噪 + `seg:` 提交音频长度；若外界仍进来可再调倍数，若轻声没可降下限
+
+### VAD 阈值参数可配置（2026-12-03）
+- `VadConfig` 新增 `noiseFactor`（底噪倍数，选项 2/2.4/2.8/3.2，默认 2.8）、`thresholdFloor`（下限 margin 加数，选项 30/50/80，默认 50）
+- 公式：`startThreshold = max(noiseFloor * noiseFactor + margin, margin + floor) * bargeFactor`
+- 设置页 VAD 组可调；持久化 + 响应式。默认值来自 app.config.json 的 vad.noiseFactor / vad.thresholdFloor
+- 调整指引：外界人声误触发→调高 noiseFactor；轻声识别不到→调低 thresholdFloor
+
+### 丢开头字修复（2026-12-03）
+- 现象：「今天天气怎么样」识别成「天天气怎么样」，丢「今」
+- 根因：VAD 在确认语音前（voiceFrames < 3）的超阈值帧不进 buffer，确认时才开始 push；HTTP 兜底用 VAD segment → 开头 3 帧丢失
+- 修复：所有超阈值帧都进 buffer（含确认前），确认时不清空；未确认时的静音才清 buffer（防噪音污染）
+- 草稿区显示：去掉 llmStart 时清 asrDraft 的逻辑，让识别文字在出栈后停留 2.5s（asrFinal 的 timer 自然清除）
+
+### ASR/TTS 统一兜底规则（2026-12-03）
+- **统一规则**：WS 连上后「识别失败 / 合成失败」才走 HTTP 兜底；WS 没连上不算失败，不兜底（避免连接问题被 HTTP 识别成乱码）
+- ASR：`vad.onSpeechEnd` 触发识别前检查 `streamingAsr.isReady()`，WS 没连上直接丢弃这段（UI 显示「识别连接中·采集中」）；连上后 finish 空结果才 HTTP 兜底
+- TTS：`synthesize()` 走 WS，WS 连上后合成失败 catch → HTTP 兜底
+- 调试日志（debug 模式）显示连接状态：`conn:asr:ON/OFF/tts:PLAY/IDLE`
+- 新增 `StreamingAsr.isReady()` / `VoiceSession.getAsrReady()` / `App` 的 asrReady state，供 UI 区分「识别连接中」与「采集中」
+
+### 播报期间 KWS 打断
+- 实测 `Sound.setCategory('PlayAndRecord')` 会让麦克风采集路径异常、KWS 唤醒检测失效（30s 只喂 10 帧），**已撤回改回 `Playback`**
+- 播报期间打断困难是播报声干扰 KWS 的物理限制，靠 echo guard + 插话通道处理，不牺牲正常唤醒
+- 调试抓 KWS 日志：`idevicesyslog -u <udid>` 过滤 `SherpaOnnxKWS` 的 acceptWaveform/Decoded/keyword
+
+### 服务不可用处理（2026-12-03）
+- WS+HTTP 同域：WS 重试耗尽视为服务不可用（HTTP 也连不上），不再走 HTTP 兜底、不弹「听不到」
+- `asrServiceDown` 标志：连接失败时置 true 并停止采集（feedAudio 不喂 VAD/ASR），后台每 3s 静默重连；连上后自动恢复采集
+- UI：状态标签上方显示红色「服务不可用，听不到你说话」；调试行 `conn:asr:OFF(DOWN)` 显示状态
+- 去掉「识别连接中」草稿提示：WS 没连上时草稿区留空，连上后才显示「采集中…」
+
+### 服务不可用误判修复（2026-12-03）
+- 现象：后端正常、调试 `conn:asr:ON`，UI 却显示「服务不可用，听不到你说话」
+- 根因：已完成的旧 ASR 连接触发 onError，无条件设 `asrServiceDown=true`，把已恢复的服务误标成 DOWN
+- 修复：onError 只认「当前连接且未 ready」的错误（`this.streamingAsr === sasr && !sasr.isReady()`）才标记 DOWN；新连接 ready 时清 DOWN
+- 「采集中…」与错误提示两行合并：状态上方只有一个文字区，服务不可用时覆盖该区（红色错误文案），不再另起一行
+
+### 播报期「你好小熊」打断：ASR 文本兜底（2026-12-03）
+- 背景：播报声干扰本地 KWS，播报期间喊「你好小熊」检测不到（实测 KWS 只回空 keyword）；用户选择 ASR 文本兜底方案
+- 实现：`handleUtterance` 识别成功后，若 `currentIsBargeIn`（播报/思考期插话）且文本含唤醒词（`isWakeWordInText`：你好小熊/小熊/你好…熊），则 `tts.stop()` + `interrupt()` + `beginListening()` 直接打断，不入队；KWS 仍优先（非播报期走 KWS）
+- 注意：`isWakeWordInText` 里变量不能叫 `t`（会遮蔽 i18n 的 `t()`）——之前因此编译失败过
+
+### 播报期插话检测被 ducking 掐断（关键修复 2026-12-03）
+- 现象：「你好小熊」打断不了，插话更困难
+- 根因：TTS 出声回调 `setTtsPlaybackCallbacks` 里 `setDucking(true)`，播报全程 ducking=true，`feedAudio` 的 `if (this.ducking) return` 让 VAD 完全收不到音频 → 插话检测不到 → 刚加的 ASR 唤醒词兜底也没机会执行
+- 修复：TTS 出声时不再 setDucking，改用 `vad.setBargeInMode(true)` 高阈值过滤播报声（VAD 仍工作）；ducking 只留给「我在/还在吗」短提示音；播报结束 notifySpeechDone 里 setBargeInMode(false)
+- 配合 ASR 文本兜底：播报期插话识别文本含唤醒词 → tts.stop + interrupt + beginListening 直接打断
+
+### 唤醒后立刻说话被吞（2026-12-03）
+- 现象：首次唤醒立刻说话采不到；改 high-threshold 后「我在」自己又被识别
+- 根因：beginListening 播「我在」用 `setDucking(true,3000)` + finally 再续 1.5s = 4.5s 完全掐断 VAD，用户紧跟的话被吞
+- 修复：`setDucking(true, 1500)` 仅覆盖「我在」播放（~1s），播完 `.finally(setDucking(false))` 立即解除、不续静默窗；1.5s 只是回调丢失的超时保险
+- 播报期 TTS 出声则用 bargeInMode 高阈值（不掐断 VAD），与「我在」短提示音区分处理
+
+### 唤醒词 ASR 兜底失效的真正原因（2026-12-03）
+- 现象：播报期喊「你好小熊」说好几遍都打断不了；诊断框 `插话 n0/- ""`
+- 根因：`handleUtterance` 里先用正则把唤醒词「你好小熊/小熊/你好」从识别文本 replace 掉，之后才 `isWakeWordInText(text)` 判断——文本里唤醒词已被删，永远判不出来。ASR 兜底形同虚设
+- 修复：把唤醒词判断移到 replace **之前**，用原始识别文本判断；命中则 tts.stop + interrupt + beginListening 打断，被打断的文本记入 bargeInDebug.wake=true（诊断框显示「✓唤醒词」）
+- 教训：文本预处理（去唤醒词）和基于原文的判断要注意顺序
+
+### 播报期 KWS 打断：重新定位（2026-12-03）
+- 用户明确：「你好小熊」打断和插话是两码事，必须走 KWS，不能塞进插话识别链路
+- 之前误把唤醒词判断放在插话识别结果里（且文本常为空），方向错；已撤回插话独立识别改动
+- 真正根因（新判断）：`Sound.setCategory('Playback')` 让 iOS 音频会话是 Playback category → **麦克风输入被系统关闭**，播报期 KWS 根本收不到音频（日志实测播报期 acceptWaveform 只有 4 帧）
+- 修复尝试：`Sound.setCategory('PlayAndRecord', true)`——全程开麦克风，mixWithOthers=true 避免之前 false 导致的采集异常。iPad 无听筒，播报仍走扬声器，音量不受影响
+- 待真机验证：播报期喊「你好小熊」能否触发 KWS 检测 + 打断
+
+### 光球识别中图标 + 识别时降音量（2026-12-03）
+- 光球三态区分：采集中 = 声波条（最形象，正在听你说话）；ASR识别中 = ⊚ 图标；回答/播报 = ◉ 图标；思考 = 三个点流动
+  - App 新增 `asrSubState`（getAsrState）传给 VoiceOrb，区分 collecting/recognizing
+- 识别时降播报音量：新增 `duckWhileListeningConfig.ts`（开关 + 音量档位 0.3/0.4/0.5/0.6，默认开/0.5），播报期 VAD 检测到说话 → 压低 TTS 音量让本地 KWS 更容易听到「你好小熊」，说完恢复 1.0
+- 用户的核心质疑：「既然能知道有人说话，为啥打断不了？」—— VAD 的能量阈值只判断"有声音"（播报声自己也会触发），KWS 才识别"是不是你好小熊"，两者是不同能力；降音量是缓解播报声干扰 KWS 的手段
+
+### 光球波形：一进一出（2026-12-03）
+- 采集中（声音**进**）：横向波浪——9 个圆点沿水平方向上下错相起伏，波横向传播
+- 回答/播报（声音**出**）：竖条频谱——6 根竖条上下跳动向外发散
+- ASR识别中：12 段圆点组成的进度环，逐段点亮，完成=整圆
+- 思考：三个点依次明暗流动
+- 方向语义：进(横波) vs 出(竖条)，一眼可分
+
+### 识别状态图标同步（2026-12-03）
+- 问题：文字都出来了，识别中图标才显示——App 用 500ms 定时器轮询 asrState，时序滞后
+- 修复：新增 `asrStateChange` 事件（text 携带状态值），session 的 `setAsrState()` 统一切换并立即 emit；App 收到事件即时 setAsrSubState，图标和文字同步
+- 进度环点亮间隔 220ms → 90ms，12 段约 1s 走完
+
+### 唤醒后显示采集中 + 播报图标颜色（2026-12-03）
+- 唤醒后（说「你好小熊」→ 播「我在」）光球应显示**采集中**声波，不能残留上一轮的「识别中/成功/失败」
+- 修复：`beginListening()` 里 `emit('listening')` 后 `setAsrState('collecting')`；App 事件处理把 `listening` 也加入清 `recognizing` 的事件集合
+- 播报图标红色的原因：`theme.ts` 的 `speaking` token 之前是 `accent2`，暖橙主题 `accent2=#ff6b6b`。改为 `speaking: c.accent`，播报边框/竖条图标统一跟主题主色
+
+### 首次唤醒要喊两遍（2026-12-03）
+- 根因：App 启动时 `startMic` 与 `session.start()`（KWS 模型加载）并行，加载期间 `feedAudio` 里 `if (!kwsReady)` 直接丢弃音频，用户第一遍「你好小熊」正好落在加载期被丢
+- 修复：① `SherpaKws.feedAudio` 改为入队 + `pump()` 串行消费 `acceptWaveform`（保证严格按音频顺序，避免并发 Promise 乱序丢检测）；② `VoiceSession` 在 `kwsReady=false` 期间缓存最近 30 帧（~3s）音频，`kws.start()` 完成、回调注册后回放给 KWS，第一遍也能被检测到
+- 另外：`stop()` 清空 KWS 队列
+
+### 光球图标颜色统一（2026-12-03）
+- 问题：采集/思考/识别图标用 `c.text`（白），播报图标用 `c.speaking`（主题色），四个活动态颜色不一致
+- 修复：四个活动态图标统一 `c.accent`（采集/思考/识别/播报），idle 的 ◎ 保持 `c.text` 弱化
+
+### 识别中图标与文字严格同帧（2026-12-03）
+- 问题：草稿区文字随 partial 快速滚动，光球却要晚一拍才切「识别中」进度环
+- 根因：图标依赖 `recognizing` + `asrSubState` 两个独立 state，与文字（`asrDraft`）不是同一数据源，事件到达/轮询（500ms 的 `setAsrSubState`）会错开
+- 修复：App 新增 `partialActive`，`asrPartial` 事件里与 `setAsrDraft` 同一次 setState 置 true；`asrFinal/error/bargeIn/ttsEnd/answerDone/listening` 置 false。VoiceOrb 新增 `drafting` prop，`drafting || (recognizing && asrSubState==='recognizing')` → 识别中
+- 结果：文字出现的那一帧图标就是进度环，两者共用同一个 state，物理上不可能一先一后
+
+### 识别中图标「晚一拍」的真正原因（2026-12-03）
+- 原因一：VoiceOrb 的 stage 里 `speakingNow`/`answering` 优先级高于识别，播报刚结束就说话时 phase 还在 answering，识别文字已出但图标仍是播报竖条，等 phase 回 listening 才切 → 改成识别态最高优先级
+- 原因二：`drafting` 之前限定 `phase === 'listening'`，同样被 phase 卡住 → 去掉限制，只要有识别文字就切
+- 原因三：进度环从 progress=0 开始，首帧几乎空白，看起来像没切 → 首帧直接点亮 3 段，间隔 80ms
+- 现在：`drafting`（asrPartial 同一次 setState 置位）→ stage=recognizing，文字和图标同一帧，且不受上一轮播报残留影响
+
+### 提示音统一门控 + AEC 真正启用（2026-12-03）
+- 自问自答根因一：只有「我在」在 `beginListening` 里单独设了 ducking；「让我想想/正在识别/没听清/播报失败」走 `prompt()` 直接 `playSootheSound`，播放期间 VAD 照跑 → 提示音被识别成用户说话
+- 统一：新增 `VoiceSession.playPromptMp3(key)`，所有提示 MP3（wake.ack / slow.* / *.failed 兜底）都走它：`setDucking(true, 8000)` → 播放 → `finally setDucking(false)`
+- `sootheSounds.playMainBundle` 播放时也设 `currentSound`，`isAudioPlaying()` 对提示音同样成立
+- 自问自答根因二：`startMic` 从未传 `useAec`，AEC 一直没启用（只影响判断没影响采集）。现在 `startMic(cb, isAecEnabled())` 用 AecMic（AVAudioEngine voice processing），失败自动回退 legacy 采集
+- 新增 `micStream.isAecActive()`；`VoiceSession` 的播报期插话门槛改为 `isAecEnabled() && isAecActive()`——没有真 AEC 就不做播报期插话检测，避免把播报声当插话
+
+### 识别中「看得到」的最终方案（2026-12-03）
+- 一开口就切识别中：`vad.onSpeechStart` 直接 `setAsrState('recognizing')`（原来设 collecting，说话全程是声波，说完才闪一下进度环，用户看不到）
+- 识别中至少展示 900ms：`enqueueUtterance` 里延迟切 success（只延迟 UI，不影响入队/LLM 时序）
+- 进度环首帧 3 段 + 40ms/段（480ms 画满），画满后整体 opacity 呼吸，识别持续时图标一直有动静
+- 状态标签（光球下方）也用 `asrSubState`：识别中时「正在听」变「识别中」
+- 状态流转：唤醒等待=采集中(声波) → 开口=识别中(进度环) → 返回后再停 900ms → 识别完成 → 思考三点

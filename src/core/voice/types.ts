@@ -10,15 +10,18 @@ export type PlatformOS = 'ios' | 'android' | 'web';
 /** 语音流水线事件类型 */
 export type VoiceEventType =
   | 'preparing' // 准备中（KWS 加载）
+  | 'failed' // 准备失败（KWS 模型加载失败）
   | 'ready' // 准备完成
   | 'idle'
   | 'wake' // KWS 命中
   | 'listening' // 开始采集用户语音
   | 'recognizing' // VAD 检测到语音，正在 ASR 识别
+  | 'asrStateChange' // 识别子状态切换（collecting/recognizing/success/failed），text 携带状态值
   | 'speechStart' // VAD 检测到语音开始
   | 'speechEnd' // VAD 检测到语音结束
   | 'asrPartial' // ASR 中间结果
   | 'asrFinal' // ASR 最终结果
+  | 'queued' // 识别成功/插话入队，排队等出栈升级为正流程
   | 'bargeInText' // 插话识别文字（播报期间，独立通道，不入定稿队列）
   | 'llmStart' // LLM 开始生成
   | 'llmThinking' // LLM 思考链增量（仅模型返回 thinking 时才有）
@@ -26,6 +29,7 @@ export type VoiceEventType =
   | 'llmDone' // LLM 生成结束
   | 'ttsStart' // TTS 开始播报
   | 'ttsEnd' // TTS 播报结束
+  | 'answerDone' // 回答流程完成（成功/失败由 ttsStatus 表达）
   | 'bargeIn' // 用户打断
   | 'error';
 
@@ -54,7 +58,8 @@ export interface IKws {
 export interface IVad {
   start(): Promise<void>;
   stop(): Promise<void>;
-  feedAudio(pcm: Int16Array): void;
+  /** 喂入音频，返回当前帧是否判定为语音（本地门控：只把人声喂给 ASR） */
+  feedAudio(pcm: Int16Array): boolean;
   onSpeechStart(cb: () => void): void;
   onSpeechEnd(cb: (segment: Int16Array) => void): void;
   /** 插话模式：提高阈值、多帧确认，过滤 TTS 残留回声（可选） */

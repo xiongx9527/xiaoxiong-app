@@ -68,8 +68,8 @@ export class ApiLlm implements ILlm {
         if (signal.aborted) onAbort();
         else signal.addEventListener('abort', onAbort, { once: true });
       }
+      // model 不传，沿用服务端全局 LLM 模型（硬编码模型名在 DashScope 下会 model_not_found）
       xhr.send(JSON.stringify({
-        model: this.cfg.model,
         messages,
         stream: false,
       }));

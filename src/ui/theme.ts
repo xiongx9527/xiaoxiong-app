@@ -16,6 +16,8 @@ export interface ThemeTokens {
   accent2: string;
   accentRgb: string;
   speaking: string;
+  warning: string;
+  online: string;
   error: string;
   text: string;
   textDim: string;
@@ -57,7 +59,9 @@ function buildTokens(mode: ThemeMode): ThemeTokens {
     accent: c.accent,
     accent2: c.accent2,
     accentRgb: c.accentRgb,
-    speaking: mode === 'teal' ? '#5cd6b2' : c.accent2,
+    speaking: c.accent,
+    warning: '#ffb24c',
+    online: '#4ec98a',
     error: '#ff6b6b',
     text: custom ?? '#e8eaf6',
     textDim: custom ? withAlpha(custom, 0.78) : '#9aa1bd',
@@ -91,7 +95,10 @@ export function getTheme(): ThemeTokens { return THEMES[currentMode]; }
 export async function initTheme(): Promise<ThemeMode> {
   try {
     const saved = await storage.getItem('app.theme');
-    if (saved && saved in THEMES) currentMode = saved as ThemeMode;
+    if (saved && saved in THEMES) {
+      currentMode = saved as ThemeMode;
+      listeners.forEach(fn => fn()); // 通知订阅者，否则 useTheme 内 mode 仍是 default，主题不生效
+    }
   } catch {
     // 读取失败保持默认
   }

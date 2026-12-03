@@ -16,17 +16,46 @@ import * as ImagePicker from 'expo-image-picker';
 import { setOrbImage, getOrbImage, useOrbImage } from '../core/orbConfig';
 import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
 import { isThinkEnabled, setThinkEnabled, onThinkChange } from '../core/thinkConfig';
-import { isAecEnabled, setAecEnabled, onAecChange } from '../core/aecConfig';
+import { isAutoExitEnabled, setAutoExitEnabled, onAutoExitChange } from '../core/autoExitConfig';
+import {
+  isBargeInEnabled, setBargeInEnabled, onBargeInChange,
+  getBargeInQueueLength, setBargeInQueueLength, BARGE_IN_QUEUE_OPTIONS,
+} from '../core/bargeInConfig';
 import { useLlmConfig, setLlmConfig, LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS } from '../core/llmConfig';
 import {
   getVadConfig, setVadConfig, onVadConfigChange, useVadConfig,
   VAD_ENDPOINT_OPTIONS, VAD_SENSITIVITY_OPTIONS, VAD_MAX_OPTIONS,
+  VAD_NOISE_FACTOR_OPTIONS, VAD_FLOOR_OPTIONS,
 } from '../core/vadConfig';
 
 interface Props {
   visible: boolean;
   onClose: () => void;
 }
+
+/**
+ * 分组卡片（独立到组件外 + memo）：定义在 SettingsSheet 内部会导致每次重渲染都重建组件类型，
+ * TouchableOpacity 被卸载重挂、触摸事件丢失 → 表现为展开/收缩“不灵敏”。提到外部后稳定。
+ */
+const Group = React.memo(({ title, open, onToggle, cardBg, cardBorder, accent, fontSm, fontWeight, children }: {
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  cardBg: string;
+  cardBorder: string;
+  accent: string;
+  fontSm: number;
+  fontWeight: '300' | '400' | '600' | '700';
+  children: React.ReactNode;
+}) => (
+  <View style={[styles.group, { backgroundColor: cardBg, borderColor: cardBorder }]}>
+    <TouchableOpacity style={styles.groupHead} onPress={onToggle} activeOpacity={0.7}>
+      <Text style={[styles.groupTitle, { color: accent, fontSize: fontSm, fontWeight }]}>{title}</Text>
+      <Text style={[styles.chevron, { color: accent, transform: [{ rotate: open ? '90deg' : '-90deg' }] }]}>›</Text>
+    </TouchableOpacity>
+    {open ? <View style={styles.groupBody}>{children}</View> : null}
+  </View>
+));
 
 export function SettingsSheet({ visible, onClose }: Props) {
   const { tokens, mode } = useTheme(); // mode 响应式，切换主题立即更新选中态
@@ -35,13 +64,19 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [fontWeightKey, setFontWeightKey] = useState(getFontWeightKey());
   const [debug, setDebugState] = useState(isDebug());
   const [deepThink, setDeepThinkState] = useState(isThinkEnabled());
-  const [aecEnabled, setAecState] = useState(isAecEnabled());
+  const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
+  const [bargeInEnabled, setBargeInState] = useState(isBargeInEnabled());
+  const [bargeInQueueLen, setBargeInQueueLenState] = useState(getBargeInQueueLength());
   const vad = useVadConfig();
   const llmCfg = useLlmConfig();
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
   useEffect(() => onDebugChange(() => setDebugState(isDebug())), []);
   useEffect(() => onThinkChange(() => setDeepThinkState(isThinkEnabled())), []);
-  useEffect(() => onAecChange(() => setAecState(isAecEnabled())), []);
+  useEffect(() => onAutoExitChange(() => setAutoExitState(isAutoExitEnabled())), []);
+  useEffect(() => onBargeInChange(() => {
+    setBargeInState(isBargeInEnabled());
+    setBargeInQueueLenState(getBargeInQueueLength());
+  }), []);
   const bgMode = useBgMode();
   const [glowIntensity, setGlowIntensityState] = useState<GlowIntensity>(getGlowIntensity());
   useEffect(() => onBgModeChange(() => setGlowIntensityState(getGlowIntensity())), []);
@@ -69,6 +104,17 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const toggleGroup = (title: string, defaultOpen: boolean) =>
     setOpenGroups(prev => ({ ...prev, [title]: !(prev[title] ?? defaultOpen) }));
+  // 统一生成外部 Group 的 props（组件类型稳定，避免触摸中被卸载重挂）
+  const groupProps = (title: string, defaultOpen = true) => ({
+    title,
+    open: openGroups[title] ?? defaultOpen,
+    onToggle: () => toggleGroup(title, defaultOpen),
+    cardBg: tokens.cardBg,
+    cardBorder: tokens.cardBorder,
+    accent: tokens.accent,
+    fontSm: fs(m.fontSm),
+    fontWeight: tokens.fontWeight,
+  });
 
   useEffect(() => onLocaleChange(() => setLoc(getLocale())), []);
   useEffect(() => onWakeConfigChange(() => setWake(getWakeConfig())), []);
@@ -81,20 +127,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
     backgroundColor: active ? tokens.accent : 'transparent',
   });
   const chipText = (active: boolean) => ({ color: active ? '#fff' : tokens.textDim });
-
-  /** 分组卡片：点标题可收缩展开 */
-  const Group = ({ title, children, defaultOpen = true }: { title: string; children: React.ReactNode; defaultOpen?: boolean }) => {
-    const open = openGroups[title] ?? defaultOpen;
-    return (
-      <View style={[styles.group, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
-        <TouchableOpacity style={styles.groupHead} onPress={() => toggleGroup(title, defaultOpen)} activeOpacity={0.7}>
-          <Text style={[styles.groupTitle, { color: tokens.accent, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{title}</Text>
-          <Text style={[styles.chevron, { color: tokens.accent, transform: [{ rotate: open ? '90deg' : '-90deg' }] }]}>›</Text>
-        </TouchableOpacity>
-        {open ? <View style={styles.groupBody}>{children}</View> : null}
-      </View>
-    );
-  };
 
   /** 设置行：左侧标签，右侧选项 */
   const SettingRow = ({ label, hint, children, column }: { label: string; hint?: string; children: React.ReactNode; column?: boolean }) => (
@@ -140,7 +172,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
       <ScrollView contentContainerStyle={styles.content}>
         {/* 通用设置 */}
-        <Group title={t('settings.groupCommon')}>
+        <Group {...groupProps(t('settings.groupCommon'), true)}>
           <SettingRow label={t('settings.language')}>
             <View style={styles.chips}>
               {(['zh-CN', 'en-US'] as Locale[]).map(l => (
@@ -356,17 +388,29 @@ export function SettingsSheet({ visible, onClose }: Props) {
         </Group>
 
         {/* 唤醒设置 */}
-        <Group title={t('settings.groupWake')} defaultOpen={false}>
+        <Group {...groupProps(t('settings.groupWake'), false)}>
+          <SettingRow label={t('settings.autoExit')} hint={t('settings.autoExitHint')}>
+            <Switch
+              value={autoExitEnabled}
+              onValueChange={(v) => { void setAutoExitEnabled(v).then(() => setAutoExitState(v)).catch(() => undefined); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={autoExitEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          {autoExitEnabled ? (
+            <>
           <SettingRow label={t('settings.wakePrompt')} hint={t('settings.wakePromptHint')}>
             <SecondChips value={wake.promptMs} onSelect={ms => { void setWakeConfig(ms, wake.exitMs).catch(() => undefined); }} />
           </SettingRow>
           <SettingRow label={t('settings.wakeExit')} hint={t('settings.wakeExitHint')}>
             <SecondChips value={wake.exitMs} onSelect={ms => { void setWakeConfig(wake.promptMs, ms).catch(() => undefined); }} />
           </SettingRow>
+            </>
+          ) : null}
         </Group>
 
         {/* VAD 设置 */}
-        <Group title={t('settings.groupVad')} defaultOpen={false}>
+        <Group {...groupProps(t('settings.groupVad'), false)}>
           <SettingRow label={t('settings.vadEndpoint')} hint={t('settings.vadEndpointHint')}>
             <View style={styles.chips}>
               {VAD_ENDPOINT_OPTIONS.map(ms => (
@@ -389,6 +433,26 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
+          <SettingRow label={t('settings.vadNoiseFactor')} hint={t('settings.vadNoiseFactorHint')}>
+            <View style={styles.chips}>
+              {VAD_NOISE_FACTOR_OPTIONS.map(f => (
+                <TouchableOpacity key={f} onPress={() => { void setVadConfig({ noiseFactor: f }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(vad.noiseFactor === f)]}>
+                  <Text style={[styles.chipText, { ...chipText(vad.noiseFactor === f), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{f.toFixed(1)}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.vadFloor')} hint={t('settings.vadFloorHint')}>
+            <View style={styles.chips}>
+              {VAD_FLOOR_OPTIONS.map(f => (
+                <TouchableOpacity key={f} onPress={() => { void setVadConfig({ thresholdFloor: f }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(vad.thresholdFloor === f)]}>
+                  <Text style={[styles.chipText, { ...chipText(vad.thresholdFloor === f), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{f}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
           <SettingRow label={t('settings.vadMax')} hint={t('settings.vadMaxHint')}>
             <View style={styles.chips}>
               {VAD_MAX_OPTIONS.map(ms => (
@@ -399,14 +463,26 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.aec')} hint={t('settings.aecHint')}>
+          <SettingRow label={t('settings.bargeIn')} hint={t('settings.bargeInHint')}>
             <Switch
-              value={aecEnabled}
-              onValueChange={(v) => { void setAecEnabled(v).then(() => setAecState(v)).catch(() => undefined); }}
+              value={bargeInEnabled}
+              onValueChange={(v) => { void setBargeInEnabled(v).then(() => setBargeInState(v)).catch(() => undefined); }}
               trackColor={{ false: tokens.border, true: tokens.accent }}
-              thumbColor={aecEnabled ? '#fff' : tokens.textMuted}
+              thumbColor={bargeInEnabled ? '#fff' : tokens.textMuted}
             />
           </SettingRow>
+          {bargeInEnabled ? (
+            <SettingRow label={t('settings.bargeInQueue')} hint={t('settings.bargeInQueueHint')}>
+              <View style={styles.chips}>
+                {BARGE_IN_QUEUE_OPTIONS.map(n => (
+                  <TouchableOpacity key={n} onPress={() => { void setBargeInQueueLength(n).then(() => setBargeInQueueLenState(n)).catch(() => undefined); }}
+                    style={[styles.chip, selectedChip(bargeInQueueLen === n)]}>
+                    <Text style={[styles.chipText, { ...chipText(bargeInQueueLen === n), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{n}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </SettingRow>
+          ) : null}
           <SettingRow label={t('settings.vadFailPrompt')} hint={t('settings.vadFailPromptHint')}>
             <Switch
               value={vad.failurePromptEnabled}
@@ -418,29 +494,13 @@ export function SettingsSheet({ visible, onClose }: Props) {
         </Group>
 
         {/* 推理设置 */}
-        <Group title={t('settings.groupThink')} defaultOpen={false}>
+        <Group {...groupProps(t('settings.groupThink'), false)}>
           <SettingRow label={t('settings.deepThink')} hint={t('settings.deepThinkHint')}>
             <Switch
               value={deepThink}
               onValueChange={(v) => { void setThinkEnabled(v).then(() => setDeepThinkState(v)).catch(() => undefined); }}
               trackColor={{ false: tokens.border, true: tokens.accent }}
               thumbColor={deepThink ? '#fff' : tokens.textMuted}
-            />
-          </SettingRow>
-          <SettingRow label={t('settings.llmSlowOn')} hint={t('settings.llmSlowOnHint')}>
-            <Switch
-              value={llmCfg.slowPromptEnabled}
-              onValueChange={(v) => { void setLlmConfig({ slowPromptEnabled: v }); }}
-              trackColor={{ false: tokens.border, true: tokens.accent }}
-              thumbColor={llmCfg.slowPromptEnabled ? '#fff' : tokens.textMuted}
-            />
-          </SettingRow>
-          <SettingRow label={t('settings.llmErrorOn')} hint={t('settings.llmErrorOnHint')}>
-            <Switch
-              value={llmCfg.errorPromptEnabled}
-              onValueChange={(v) => { void setLlmConfig({ errorPromptEnabled: v }); }}
-              trackColor={{ false: tokens.border, true: tokens.accent }}
-              thumbColor={llmCfg.errorPromptEnabled ? '#fff' : tokens.textMuted}
             />
           </SettingRow>
           <SettingRow label={t('settings.llmSlowMs')}>
@@ -463,10 +523,26 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
+          <SettingRow label={t('settings.llmSlowOn')} hint={t('settings.llmSlowOnHint')}>
+            <Switch
+              value={llmCfg.slowPromptEnabled}
+              onValueChange={(v) => { void setLlmConfig({ slowPromptEnabled: v }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.slowPromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.llmErrorOn')} hint={t('settings.llmErrorOnHint')}>
+            <Switch
+              value={llmCfg.errorPromptEnabled}
+              onValueChange={(v) => { void setLlmConfig({ errorPromptEnabled: v }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.errorPromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
         </Group>
 
         {/* 其他设置 */}
-        <Group title={t('settings.groupOther')} defaultOpen={false}>
+        <Group {...groupProps(t('settings.groupOther'), false)}>
           <SettingRow label={t('settings.debugMode')}>
             <Switch
               value={debug}

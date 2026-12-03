@@ -99,52 +99,46 @@ export class ApiTts implements ITts {
       };
       xhr.onerror = () => reject(new Error('TTS 网络错误'));
       xhr.ontimeout = () => reject(new Error('TTS 请求超时'));
-      xhr.send(JSON.stringify({
-        provider: this.cfg.provider ?? 'builtin',
-        model: this.cfg.model,
+      // 不传 provider/model，沿用服务端全局 TTS_PROVIDER / TTS_UPSTREAM_MODEL；
+      // voice 仅在显式配置时传，绝不硬编码 Edge-TTS 音色（DashScope 没有该声音）。
+      const payload: Record<string, string> = {
         input: text,
-        voice: this.cfg.voice ?? 'zh-CN-XiaoxiaoNeural',
         response_format: 'wav',
-      }));
+      };
+      if (this.cfg.voice) payload.voice = this.cfg.voice;
+      xhr.send(JSON.stringify(payload));
     });
     const f = new File(Paths.cache, `tts-${Date.now()}.wav`);
     await writeAsStringAsync(f.uri, arrayBufferToBase64(bytes), { encoding: EncodingType.Base64 });
     return f.uri;
   }
 
-  /** 合成单段（短句 HTTP / 长句 WS），返回本地 WAV URI */
+  /** 合成单段（统一走 WS）：WS 连上但合成失败才 HTTP 兜底；连接建不起来直接失败（不兜底） */
   private async synthesize(text: string): Promise<string> {
-    if (text.length <= 12) return this.synthesizeHttp(text);
     try {
-      return await synthesizeStreamingTts(text, {
-        api: this.cfg, voice: this.cfg.voice,
-        onStart: () => notifyTtsStart(),
-      });
+      // onStart 不在这里开 ducking：并行合成时首帧到达顺序 ≠ 串行播放顺序，
+      // 由 playTask 真正播放前统一 notifyTtsStart，保证门控与播放时序一致。
+      return await synthesizeStreamingTts(text, { api: this.cfg, voice: this.cfg.voice });
     } catch {
-      return this.synthesizeHttp(text);
+      return this.synthesizeHttp(text); // HTTP 兜底：WS 失败才用
     }
   }
 
   /**
-   * 合成与播放流水线：
-   * - synthQueue：合成任务立即启动（并行预取），当前段播放时下一段已在合成
-   * - playQueue：播放严格串行，等合成结果就绪后播
-   * 这样段间停顿只有「播放切换」，不再等待 2-3s 合成。
+   * 合成与播放流水线（真并行）：
+   * - 每段 enqueue 时立即启动 synthesize，不等上一段（多段合成并行，总时长≈单次合成）
+   * - playQueue：播放严格串行，按入队顺序等各自合成结果就绪后播
+   * 这样段间停顿只有「播放切换」，不再累加每段 7s 的合成时间。
    */
-  private synthQueue: Promise<string> = Promise.resolve('');
-  private synthFirst = true;
 
   async enqueue(text: string): Promise<void> {
     this.playing = true;
     pendingSegments++;
     const myEpoch = this.epoch; // 本段归属：stop() 后 epoch 变化则作废
 
-    // 合成立即入队启动（不等播放）；已作废则跳过合成
-    const synthTask = this.synthFirst
-      ? (myEpoch === this.epoch ? this.synthesize(text) : Promise.resolve(''))
-      : this.synthQueue.then(() => (myEpoch === this.epoch ? this.synthesize(text) : ''));
-    this.synthQueue = synthTask.catch(() => '');
-    this.synthFirst = false;
+    // 真并行：本段合成立即启动，不等待前一段；已作废则跳过。
+    // synthTask 保留本段错误交由 playTask 抛出，让上层做兜底。
+    const synthTask = myEpoch === this.epoch ? this.synthesize(text) : Promise.resolve('');
 
     // 播放串行：等前一段播完 + 本段合成好；播放前再查一次 epoch
     const playTask = this.queue.then(async () => {
@@ -158,10 +152,15 @@ export class ApiTts implements ITts {
 
     try {
       await playTask;
-    } finally {
+      // 只有真正播放成功才通知 done：失败时若也通知，UI 会误报「播报完成」
       pendingSegments--;
       ttsSegmentDone?.();
       notifyTtsDone();
+    } catch (e) {
+      pendingSegments--;
+      ttsSegmentDone?.();
+      // 播放失败不通知 done，交给上层 speak() 的 catch 走兜底/失败态
+      throw e;
     }
   }
 

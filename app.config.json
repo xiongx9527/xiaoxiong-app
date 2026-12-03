@@ -88,32 +88,36 @@
   "asr": {
     "backend": "api",
     "api": {
-      "apiKey": "",
-      "model": "sensevoice-small"
+      "apiKey": ""
     }
   },
   "llm": {
     "backend": "api",
     "api": {
-      "apiKey": "",
-      "model": "deepseek-flash"
+      "apiKey": ""
     }
   },
   "tts": {
     "backend": "api",
     "api": {
-      "apiKey": "",
-      "model": "edge-tts",
-      "voice": "zh-CN-XiaoxiaoNeural",
-      "provider": "builtin"
+      "apiKey": ""
     }
   },
   "vad": {
-    "endpointMs": 400,
+    "endpointMs": 1200,
     "sensitivity": "medium",
-    "maxSpeechMs": 15000
+    "maxSpeechMs": 15000,
+    "noiseFactor": 2,
+    "thresholdFloor": 30
   },
   "aec": {
-    "enabled": false
+    "enabled": true
+  },
+  "bargeIn": {
+    "enabled": true,
+    "queueLength": 5
+  },
+  "autoExit": {
+    "enabled": true
   }
 }

@@ -90,7 +90,10 @@ export function setSoundDebug(cb: (m: string) => void): void { debugSound = cb; 
 
 export function setSoothePlayer(p: Player): void { player = p; }
 
-// react-native-sound 用绝对路径加载（MAIN_BUNDLE 常量在 iOS 上找不到）
+// react-native-sound 用绝对路径加载（MAIN_BUNDLE 常量在 iOS 找不到）。
+// 必须用 Playback：PlayAndRecord 会把播放路由到语音通道、音量极小（TTS 和 MP3 提示音都小）。
+// 麦克风/AEC 由原生 AecMic 独立持有 session（它自己设 PlayAndRecord+VoiceChat），
+// 不依赖这里的 category，所以这里恢复 Playback 既能恢复音量又不影响唤醒/打断。
 Sound.setCategory('Playback', true);
 
 /** 音频资源可能被放到两个位置：Xcode 资源引用 / sounds/，或 Metro bundle / assets/assets/sounds/ */
@@ -104,6 +107,9 @@ function candidatePaths(fileName: string): string[] {
 
 /** 依次尝试候选路径，第一个能加载并播放成功即 resolve */
 function playFromCandidates(fileName: string, paths: string[]): Promise<void> {
+  // 互斥：同一时刻只允许一个声音。新提示音开始前先停掉正在播的（TTS/上一条提示音），
+  // 否则「让我想想」「正在识别」和回答会叠在一起。
+  stopAudioFile();
   return new Promise((resolve, reject) => {
     const tryNext = (i: number) => {
       if (i >= paths.length) {
@@ -116,13 +122,16 @@ function playFromCandidates(fileName: string, paths: string[]): Promise<void> {
       const s = new Sound(absPath, '', (err) => {
         if (err) {
           debugSound?.(`LOAD-ERR ${fileName}: ${err?.code ?? err?.message ?? String(err)}`);
-          s.release();
+          try { s.release(); } catch { /* ignore */ }
           tryNext(i + 1);
           return;
         }
         debugSound?.(`LOADED ${fileName} dur=${s.getDuration()}`);
+        // 播放期间标记 currentSound：isAudioPlaying() 才能挡住麦克风把提示音喂给 ASR
+        currentSound = s;
         s.play((success) => {
-          s.release();
+          if (currentSound === s) currentSound = null;
+          try { s.release(); } catch { /* 已被 stopAudioFile 释放过 */ }
           debugSound?.(`PLAY-${success ? 'OK' : 'FAIL'} ${fileName}`);
           if (success) resolve();
           else tryNext(i + 1); // 播放失败也尝试下一个路径
@@ -139,6 +148,9 @@ function playMainBundle(fileName: string): Promise<void> {
 
 /** 当前正在播放的 Sound（用于 stopAudioFile 中断） */
 let currentSound: Sound | null = null;
+/** 设备是否正在播放声音（TTS 播报/提示音）：播放期间不把麦克风音频喂给 ASR，
+ *  否则设备自己的播放声会被识别成乱码。KWS 不受影响，仍能唤醒打断。 */
+export function isAudioPlaying(): boolean { return currentSound !== null; }
 /** 停止当前文件播放（唤醒词打断时调用） */
 export function stopAudioFile(): void {
   if (currentSound) {
@@ -149,14 +161,16 @@ export function stopAudioFile(): void {
 
 /** 用绝对路径播放任意音频文件（远程 TTS 写出的临时 wav） */
 export function playAudioFile(absPath: string): Promise<void> {
+  // 互斥：新音频开始前停掉正在播的（提示音/上一段），保证同一时刻只有一个声音
+  stopAudioFile();
   return new Promise((resolve, reject) => {
     debugSound?.(`playFile=${absPath}`);
     const s = new Sound(absPath, '', (err) => {
-      if (err) { s.release(); reject(err); return; }
+      if (err) { try { s.release(); } catch { /* ignore */ } reject(err); return; }
       currentSound = s;
       s.play((success) => {
         if (currentSound === s) currentSound = null;
-        s.release();
+        try { s.release(); } catch { /* 已被 stopAudioFile 释放过 */ }
         // 被 stop 中断（success=false）按正常结束处理，不当作错误
         if (success) resolve(); else resolve();
       });

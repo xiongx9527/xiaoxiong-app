@@ -9,17 +9,21 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
 import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
-import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
+import { startMic, stopMic, getMicStats, isAecActive } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
-import { getVadStats } from './src/core/voice/adapters/vad';
+import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
+import { isAudioPlaying } from './src/core/audio/sootheSounds';
+import { getTtsConnState } from './src/core/voice/adapters/streamingTts';
 import { loadWakeConfig } from './src/core/session/wakeConfig';
 import { loadFontConfig, fs, useFontScale } from './src/core/fontConfig';
 import { m } from './src/ui/metrics';
 import { loadOrbImage } from './src/core/orbConfig';
 import { loadDebug, useDebug } from './src/core/debugConfig';
 import { loadThink } from './src/core/thinkConfig';
-import { loadAecConfig } from './src/core/aecConfig';
+import { loadBargeInConfig } from './src/core/bargeInConfig';
+import { loadAutoExitConfig } from './src/core/autoExitConfig';
 import { loadLlmConfig } from './src/core/llmConfig';
+import { startNetworkMonitor, stopNetworkMonitor, onNetworkChange, getNetworkQuality, getNetworkInfo, type NetworkQuality } from './src/core/networkMonitor';
 import { loadVoices } from './src/core/voiceConfig';
 import { loadVadConfig } from './src/core/vadConfig';
 import { loadBgConfig, useBgMode, getBgImage, onBgModeChange, glowOpacity } from './src/core/bgConfig';
@@ -29,23 +33,30 @@ import { ChatCards } from './src/ui/ChatCards';
 import { SettingsSheet } from './src/ui/SettingsSheet';
 import type { VoiceEvent } from './src/core/voice/types';
 
-/** 事件类型 → 界面阶段（基础 phase；answering/speaking 另用独立 state 并存显示） */
+/** 事件类型 → 界面阶段（speaking 已合并进 answering，播报进度由 ttsStatus 表达） */
 function phaseFromEvent(type: VoiceEvent['type']): string {
   if (type === 'ttsEnd' || type === 'bargeIn' || type === 'ready') return 'idle';
+  if (type === 'answerDone') return 'done';
   if (type === 'llmStart') return 'thinking';
-  if (type === 'llmDelta') return 'answering';
-  if (type === 'ttsStart') return 'speaking';
+  if (type === 'llmDelta' || type === 'ttsStart') return 'answering';
   return type;
+}
+
+/** 调试：记录右上角播报状态每次变化及其触发事件 */
+function logTtsStatus(from: string, to: string, event: string): void {
+  console.log(`[TTS-STATUS] ${from || '(空)'} → ${to || '(空)'} via ${event}`);
 }
 
 function App() {
   const built = useRef<ReturnType<typeof buildVoiceSession> | null>(null);
   const [phase, setPhase] = useState('preparing');
-  // answering 与 speaking 独立：回答完(llmDone)不一定播报完(ttsEnd)，两个状态可并存
-  const [answering, setAnswering] = useState(false);
+  const [networkQuality, setNetworkQuality] = useState<NetworkQuality>(getNetworkQuality());
+  const [networkBannerDismissed, setNetworkBannerDismissed] = useState(false); // 用户手动关闭了网络异常提示
+  // answering 由 phase === 'answering' 表达（单一事实源），播报进度由 ttsStatus 子状态表达
   const [speaking, setSpeaking] = useState(false);
   // 播报状态（小熊框右上角）：preparing/speaking/done/failed，''=无
   const [ttsStatus, setTtsStatus] = useState('');
+  const [pendingCount, setPendingCount] = useState(0); // 插话排队数量（我说框右上角）
   const [recognizing, setRecognizing] = useState(false); // listening 期间是否正在识别
   const [asrDraft, setAsrDraft] = useState(''); // 流式 ASR 草稿：边说边显示
   const [bargeInDraft, setBargeInDraft] = useState(''); // 播报期间插话识别文字
@@ -56,7 +67,15 @@ function App() {
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const lastTapRef = useRef(0); // 防快速点击
+  const ttsFailedRef = useRef(false); // 本轮 TTS 是否已失败（防止迟到 ttsEnd 把 failed 覆盖成 done）
   const [diag, setDiag] = useState('初始化中…');
+  const [errorExpanded, setErrorExpanded] = useState(false);
+  const [queueExpanded, setQueueExpanded] = useState(false);
+  const [asrDown, setAsrDown] = useState(false);
+  const [asrSubState, setAsrSubState] = useState('collecting'); // 光球图标：采集中 vs ASR识别中
+  const [partialActive, setPartialActive] = useState(false); // 正在滚动识别文字：图标跟文字同帧
+  const [orbStage, setOrbStage] = useState(''); // 调试：光球实际渲染的阶段
+  const [pendingList, setPendingList] = useState<string[]>([]);
   const debug = useDebug();
   useFontScale(); // 字号变化时重渲染
   const [, forceRender] = useState(0);
@@ -77,10 +96,34 @@ function App() {
       const mic = getMicStats();
       const kws = getKwsStats();
       const vad = getVadStats();
-      setDiag(`mic:${mic.chunks} kws:${kws.calls}/${kws.detects} vad:${vad.maxRms}/${vad.voiced}/${vad.submitted}`);
+      const vd = getVadDebug();
+      const net = getNetworkInfo();
+      const idle = built.current?.session.getIdleDebug();
+      const stillS = idle ? Math.ceil(idle.toStillThereMs / 1000) : 0;
+      const exitS = idle ? Math.ceil(idle.toExitMs / 1000) : 0;
+      const asr = built.current?.session.getAsrState() ?? 'collecting';
+      setAsrSubState(asr);
+      const asrConn = built.current?.session.getAsrReady() ?? false;
+      setAsrDown(built.current?.session.isAsrServiceDown() ?? false);
+      const flow = built.current?.session.getFlowDebug();
+      const pending = built.current?.session.getPendingCount() ?? 0;
+      const kwsAge = kws.lastDetectAt ? Math.round((Date.now() - kws.lastDetectAt) / 1000) : -1;
+      setDiag(`mic:${mic.chunks} kws:${kws.calls}/${kws.detects} last:${kwsAge}s"${kws.lastKeyword}" vad:${vad.maxRms}/${vad.voiced}/${vad.submitted}\nvadD:${vd.isVoiced ? 'V' : '-'} buf:${vd.bufferFrames} sil:${vd.silenceMs} voiced:${vd.voicedMs} nf:${vd.noiseFloor} thr:${vd.startThreshold}\nconn asr:${asrConn ? 'ON' : 'OFF'}${asrDown ? '(DOWN)' : ''} tts:${getTtsConnState()}${isAudioPlaying() ? '(PLAY)' : ''} aec:${isAecActive() ? 'ON' : 'OFF'}\nflow:${flow?.phase}/ans:${flow?.answeringActive ? 'Y' : 'N'} q:${pending} seg:${flow?.lastSeg ?? 0} asr:${asr} idle:s${idle?.stage ?? 0}\nicon:${orbStage} pa:${partialActive ? 1 : 0} rl:${asrDraft.length} ph:${phase}`);
     }, 500);
     return () => clearInterval(t);
-  }, [debug]);
+  }, [debug, orbStage, partialActive, asrDraft.length, phase]);
+
+  // 后台网络检测（不影响业务）：断网时顶部提示，恢复自动清除
+  useEffect(() => {
+    const off = onNetworkChange(setNetworkQuality);
+    startNetworkMonitor();
+    return () => { off(); stopNetworkMonitor(); };
+  }, []);
+
+  // 网络恢复（强/中）后重置「已关闭」标记，下次变弱/断网仍能重新提示
+  useEffect(() => {
+    if (networkQuality === 'strong' || networkQuality === 'medium') setNetworkBannerDismissed(false);
+  }, [networkQuality]);
 
   useEffect(() => {
     let disposed = false;
@@ -92,7 +135,8 @@ function App() {
     void loadOrbImage().catch(() => undefined); // 加载小熊头像
     void loadDebug().catch(() => undefined); // 加载调试模式
     void loadThink().catch(() => undefined); // 加载深度思考开关
-    void loadAecConfig().catch(() => undefined); // 加载 AEC 开关
+    void loadBargeInConfig().catch(() => undefined); // 加载插话开关
+    void loadAutoExitConfig().catch(() => undefined); // 加载自动退下开关
     void loadLlmConfig().catch(() => undefined); // 加载 LLM 提示配置
     void loadVoices().catch(() => undefined); // 加载系统 TTS 音色
     void loadVadConfig().catch(() => undefined); // 加载 VAD 配置
@@ -105,25 +149,37 @@ function App() {
     built.current = instance;
     instance.session.onEvent(e => {
       // 只有这些事件代表阶段变化；llmDelta/error 等只是辅助信息，不应覆盖 phase
-      const PHASE_EVENTS = ['preparing', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'bargeIn'];
+      const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
       if (PHASE_EVENTS.includes(e.type)) {
         setPhase(phaseFromEvent(e.type));
       }
-      // answering / speaking 独立并存：LLM 吐字开始回答，llmDone 结束回答；
-      // TTS 开始播报，ttsEnd 结束播报。回答完不一定播报完。
-      // answering 覆盖整个回答流程（吐字+播报），ttsEnd 才算走完；speaking 仅内部状态
-      if (e.type === 'llmStart' || e.type === 'llmDelta') setAnswering(true);
-      if (e.type === 'llmDone') setTtsStatus('preparing');   // 回复生成完，准备播报
-      if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus('speaking'); }
-      if (e.type === 'ttsEnd') { setAnswering(false); setSpeaking(false); setTtsStatus('done'); }
+      if (e.type === 'queued') {
+        setPendingCount(instance?.session.getPendingCount() ?? 0);
+        setPendingList(instance?.session.getPendingList() ?? []);
+      }
+      if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); } // 新一轮重置失败标记
+      if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
+      if (e.type === 'ttsEnd') {
+        setSpeaking(false);
+        if (!ttsFailedRef.current) setTtsStatus(prev => { logTtsStatus(prev, 'done', 'ttsEnd'); return 'done'; }); // 已失败则不被迟到的 ttsEnd 覆盖
+        else console.log('[TTS-STATUS] ttsEnd 被忽略（本轮已 failed）');
+      }
       // TTS 阶段错误 → 播报失败
       if (e.type === 'error' && (e.metadata as { phase?: string } | undefined)?.phase === 'tts') {
-        setTtsStatus('failed'); setSpeaking(false);
+        ttsFailedRef.current = true; setTtsStatus(prev => { logTtsStatus(prev, 'failed', 'error:tts'); return 'failed'; }); setSpeaking(false);
       }
-      if (e.type === 'bargeIn' || e.type === 'ready') { setAnswering(false); setSpeaking(false); setTtsStatus(''); }
-      if (e.type === 'preparing') setTtsStatus('');
+      if (e.type === 'bargeIn' || e.type === 'ready') { ttsFailedRef.current = false; setSpeaking(false); setTtsStatus(prev => { logTtsStatus(prev, '', e.type); return ''; }); }
+      if (e.type === 'preparing') setTtsStatus(prev => { logTtsStatus(prev, '', 'preparing'); return ''; });
       if (e.type === 'speechStart') setRecognizing(true);
-      if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn') setRecognizing(false);
+      // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
+      // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
+      if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening') { setRecognizing(false); setPartialActive(false); }
+      // 识别子状态即时同步（事件驱动，不等 500ms 轮询），图标/文字同步显示
+      if (e.type === 'asrStateChange') {
+        setAsrSubState(e.text ?? 'collecting');
+        // 识别中：即使 speechStart 没到（短句），也保证光球进识别态
+        if (e.text === 'recognizing') setRecognizing(true);
+      }
       // 播报期间插话：独立显示，2.5s 后清空
       if (e.type === 'bargeInText') {
         if (bargeInTimer.current) clearTimeout(bargeInTimer.current);
@@ -138,6 +194,10 @@ function App() {
       // 因此定稿后延迟清空，让识别文字至少停留 1.2s 让用户看见，再交给「我说」框。
       if (e.type === 'asrPartial') {
         if (draftTimer.current) clearTimeout(draftTimer.current);
+        // 文字出现的同时切「识别中」图标：同一事件内 setState，同一帧渲染，图标和文字绝不脱节
+        setPartialActive(true);
+        setRecognizing(true);
+        setAsrSubState('recognizing');
         setAsrDraft(e.text ?? '');
       }
       if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
@@ -151,9 +211,16 @@ function App() {
         const text = (e.text ?? '').trim();
         // 「我说」框显示最近一轮定稿：新一轮替换旧的
         if (text) setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
-        // 定稿进「我说」框、送 LLM 的时机不变；草稿区文字延迟清除，让人看清楚
+        // 草稿区用 final 文本覆盖（partial 与 final 可能不同），保证两处一致；延迟清除让人看清楚
+        setAsrDraft(text);
         if (draftTimer.current) clearTimeout(draftTimer.current);
         draftTimer.current = setTimeout(() => setAsrDraft(''), 2500);
+      }
+      // 开始思考/回答：识别文字已经进「我说」框，草稿区立即清空，交给阶段提示
+      // （否则播报时草稿区还挂着上一句识别文字）
+      if (e.type === 'llmStart') {
+        if (draftTimer.current) clearTimeout(draftTimer.current);
+        setAsrDraft('');
       }
       if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-30));
     });
@@ -221,7 +288,17 @@ function App() {
     return { transcript: shown, thinking, thinkingDone, reply, replyDone, error };
   }, [events, finalizedQueue]);
 
+  // 调试：右上角兜底状态（ttsStatus 为空时）的判定依据，验证「生成中/完成」出现时点
+  useEffect(() => {
+    if (state.reply && !ttsStatus) {
+      console.log(`[CARD] 兜底=${state.replyDone ? '完成' : '生成中'} replyLen=${state.reply.length} ttsStatus='' events=${events.length}`);
+    }
+  }, [state.reply, state.replyDone, ttsStatus, events.length]);
+
   const handleOrb = () => {
+    // 准备中/加载失败（KWS 模型未就绪）不响应点击
+    const phaseNow = built.current?.session.currentPhase;
+    if (phaseNow === 'preparing' || phaseNow === 'failed') return;
     // 防快速点击：1 秒内只响应一次
     const now = Date.now();
     if (now - lastTapRef.current < 1000) return;
@@ -230,19 +307,34 @@ function App() {
     if (!built.current) {
       built.current = buildVoiceSession();
       built.current.session.onEvent(e => {
-        const PHASE_EVENTS = ['preparing', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'bargeIn'];
+        const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
         if (PHASE_EVENTS.includes(e.type)) setPhase(phaseFromEvent(e.type));
-        if (e.type === 'llmStart' || e.type === 'llmDelta') setAnswering(true);
-        if (e.type === 'llmDone') setTtsStatus('preparing');
-        if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus('speaking'); }
-        if (e.type === 'ttsEnd') { setAnswering(false); setSpeaking(false); setTtsStatus('done'); }
-        if (e.type === 'error' && (e.metadata as { phase?: string } | undefined)?.phase === 'tts') {
-          setTtsStatus('failed'); setSpeaking(false);
+        if (e.type === 'queued') {
+          setPendingCount(built.current?.session.getPendingCount() ?? 0);
+          setPendingList(built.current?.session.getPendingList() ?? []);
         }
-        if (e.type === 'bargeIn' || e.type === 'ready') { setAnswering(false); setSpeaking(false); setTtsStatus(''); }
-        if (e.type === 'preparing') setTtsStatus('');
+        if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); }
+        if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
+        if (e.type === 'ttsEnd') {
+          setSpeaking(false);
+          if (!ttsFailedRef.current) setTtsStatus(prev => { logTtsStatus(prev, 'done', 'ttsEnd'); return 'done'; });
+          else console.log('[TTS-STATUS] ttsEnd 被忽略（本轮已 failed）');
+        }
+        if (e.type === 'error' && (e.metadata as { phase?: string } | undefined)?.phase === 'tts') {
+          ttsFailedRef.current = true; setTtsStatus(prev => { logTtsStatus(prev, 'failed', 'error:tts'); return 'failed'; }); setSpeaking(false);
+        }
+        if (e.type === 'bargeIn' || e.type === 'ready') { ttsFailedRef.current = false; setSpeaking(false); setTtsStatus(prev => { logTtsStatus(prev, '', e.type); return ''; }); }
+        if (e.type === 'preparing') setTtsStatus(prev => { logTtsStatus(prev, '', 'preparing'); return ''; });
         if (e.type === 'speechStart') setRecognizing(true);
-        if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn') setRecognizing(false);
+        // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
+      // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
+      if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening') { setRecognizing(false); setPartialActive(false); }
+      // 识别子状态即时同步（事件驱动，不等 500ms 轮询），图标/文字同步显示
+      if (e.type === 'asrStateChange') {
+        setAsrSubState(e.text ?? 'collecting');
+        // 识别中：即使 speechStart 没到（短句），也保证光球进识别态
+        if (e.text === 'recognizing') setRecognizing(true);
+      }
         if (e.type === 'bargeInText') {
           if (bargeInTimer.current) clearTimeout(bargeInTimer.current);
           setBargeInDraft(e.text ?? '');
@@ -254,6 +346,9 @@ function App() {
         }
         if (e.type === 'asrPartial') {
           if (draftTimer.current) clearTimeout(draftTimer.current);
+          setPartialActive(true);
+          setRecognizing(true);
+          setAsrSubState('recognizing');
           setAsrDraft(e.text ?? '');
         }
         if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
@@ -264,9 +359,13 @@ function App() {
         if (e.type === 'asrFinal') {
           const text = (e.text ?? '').trim();
           if (text) setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
-          setAsrDraft(prev => prev || text);
+          setAsrDraft(text); // 与定稿区一致：用 final 覆盖 partial
           if (draftTimer.current) clearTimeout(draftTimer.current);
           draftTimer.current = setTimeout(() => setAsrDraft(''), 2500);
+        }
+        if (e.type === 'llmStart') {
+          if (draftTimer.current) clearTimeout(draftTimer.current);
+          setAsrDraft('');
         }
         if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-30));
       });
@@ -276,39 +375,81 @@ function App() {
     if (!session) return;
     // 用 session 实时 phase（闭包里的界面 state 可能是旧值）
     const cur = session.currentPhase;
-    if (cur === 'idle') void session.pushToTalk();
-    else void session.interrupt().then(() => setPhase('idle'));
+    if (cur === 'idle') {
+      void session.pushToTalk();
+    } else {
+      // 非待唤醒 → 立即同步界面回待唤醒（不依赖事件回调时序，避免迟到事件又改回去）
+      setPhase('idle');
+      setSpeaking(false);
+      setTtsStatus(prev => { logTtsStatus(prev, '', 'handleOrb-interrupt'); return ''; });
+      setRecognizing(false);
+      setAsrDraft('');
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      if (bargeInTimer.current) clearTimeout(bargeInTimer.current);
+      void session.interrupt();
+    }
   };
 
   // 草稿区：播报期间插话 > 识别草稿 > 仅待唤醒时显示唤醒提示；其它阶段留空（状态由状态标签显示）
   // 草稿区：插话 > 识别文字 > 各阶段提示文字（任何状态都不留空）
   const stageHint = phase === 'idle' ? t('hint.idle')
     : phase === 'preparing' ? t('hint.preparing')
-    : phase === 'listening' ? (recognizing ? t('hint.recognizing') : t('hint.listening'))
+    : phase === 'failed' ? t('hint.failed')
+    : phase === 'listening' ? (
+      // 文字和光球共用 asrSubState 一个数据源：图标是声波文字就是采集中，
+      // 图标是进度环文字才是识别中，两者不会再出现「文字说识别中、图标还是声波」。
+      asrSubState === 'recognizing' ? t('hint.recognizing')
+      : asrSubState === 'success' ? t('hint.recognized')
+      : asrSubState === 'failed' ? t('hint.notHeard')
+      : t('hint.listening')
+    )
     : phase === 'thinking' ? t('hint.thinking')
-    : phase === 'answering' ? t('hint.answering')
-    : phase === 'speaking' ? t('hint.speaking')
+    : phase === 'answering' ? (ttsStatus === 'speaking' ? t('hint.speaking') : t('hint.answering'))
+    : phase === 'done' ? t('phase.done')
     : hintFor(phase, state.transcript);
-  const hint = bargeInDraft
-    ? t('hint.interimBargeIn', { text: bargeInDraft })
+  // 服务不可用时覆盖草稿区文字（状态上方只有一个文字区，不再另起一行）
+  const hint = asrDown ? t('hint.asrServiceDown')
+    : bargeInDraft ? t('hint.interimBargeIn', { text: bargeInDraft })
     : (asrDraft || stageHint);
+  const hintColor = asrDown ? c.error : c.text;
+  // 状态标签只显示主 phase（识别是子状态，不占主状态位）
   const phaseLabel = t(`phase.${phase}`);
   // 状态文字颜色按阶段区分，全部取自主题配置（不硬编码）
-  const phaseColor = answering ? c.accent
-    : speaking ? c.speaking
-    : phase === 'thinking' ? c.accent2
-    : c.accent; // 待唤醒等其余状态也用主题色，保持一致
+  const phaseColor = c.accent; // 所有阶段统一用主题主色，保持一致
 
   // 设置页是独立全屏页面：打开时不渲染主界面（避免两层叠加）
   if (settingsOpen) {
     return <SettingsSheet visible onClose={() => setSettingsOpen(false)} />;
   }
 
+  // 网络提示：弱/连不上时显示；调试模式永远显示四级状态（强/中/弱/连不上）
+  const netBannerVisible = debug || networkQuality === 'weak' || networkQuality === 'offline';
+  const netBannerText = networkQuality === 'offline' ? t('hint.networkOffline')
+    : networkQuality === 'weak' ? t('hint.networkWeak')
+    : networkQuality === 'medium' ? t('hint.networkMedium') : t('hint.networkStrong');
+  const netBannerColor = networkQuality === 'offline' ? c.error
+    : networkQuality === 'weak' ? c.warning : c.online;
+
   const screen = (
     <>
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
+        {/* 与齿轮同一行、整框居中占 50% 宽；调试模式无 × 保证始终可见 */}
+        {netBannerVisible && (!networkBannerDismissed || debug) ? (
+          <View style={[styles.networkBanner, { borderColor: c.border }]}>
+            <Text style={{ flex: 1, color: netBannerColor, fontSize: 13, textAlign: 'center' }}>{netBannerText}</Text>
+            {!debug ? (
+              <TouchableOpacity
+                onPress={() => setNetworkBannerDismissed(true)}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 0 }}
+                accessibilityLabel={t('settings.close')}
+              >
+                <Text style={{ color: netBannerColor, fontSize: 18, lineHeight: 20 }}>×</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        ) : null}
         <TouchableOpacity
           style={[styles.gear, { backgroundColor: c.gearBg, borderColor: c.border }]}
           onPress={() => setSettingsOpen(true)}
@@ -325,23 +466,40 @@ function App() {
           phase={phase}
           onPress={handleOrb}
           recognizing={recognizing}
-          answering={answering}
+          asrSubState={asrSubState}
+          drafting={partialActive}
+          onStage={setOrbStage}
+          answering={phase === 'answering'}
           speakingNow={speaking}
         />
-        {/* 草稿区：颜色与「我说」框文字统一 */}
-        <Text style={[styles.hint, { color: c.text, fontWeight: c.fontWeight, fontSize: fs(m.fontSm) }]}>{hint}</Text>
-        {/* 状态标签：只显示「正在回答」（播报状态在小熊框右上角体现） */}
+        {/* 草稿区（状态上方唯一文字区）：服务不可用时覆盖为错误提示；准备阶段显示「模型加载中…」 */}
+        <Text style={[styles.hint, { color: hintColor }]}>{hint}</Text>
+        {/* 状态标签：phase 即唯一阶段（播报状态在小熊框右上角 ttsStatus 体现） */}
         <View style={styles.statusRow}>
           <Text style={[styles.phase, { color: phaseColor, borderColor: c.border, fontWeight: c.fontWeight, fontSize: fs(m.fontXs) }]}>
-            {answering ? t('phase.answering') : phaseLabel}
+            {phaseLabel}
           </Text>
         </View>
         {/* 错误提示：仅调试模式显示 */}
-        {debug && state.error ? <Text style={[styles.errorInfo, { color: c.error }]}>{state.error}</Text> : null}
+        {debug && state.error ? (
+          <TouchableOpacity onPress={() => setErrorExpanded(v => !v)} activeOpacity={0.8}>
+            <Text style={[styles.errorInfo, { color: c.error }]}>
+              {errorExpanded || state.error.length <= 80 ? state.error : state.error.slice(0, 80) + '…（点按展开）'}
+            </Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       <ScrollView style={styles.info}>
-        <ChatCards {...state} error={undefined} queued={finalizedQueue.length} ttsStatus={ttsStatus} />
+        <ChatCards
+          {...state}
+          error={undefined}
+          queued={pendingCount}
+          ttsStatus={ttsStatus}
+          pendingList={pendingList}
+          queueExpanded={queueExpanded}
+          onToggleQueue={() => setQueueExpanded(v => !v)}
+        />
       </ScrollView>
     </>
   );
@@ -381,13 +539,14 @@ function App() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24 },
-  header: { flexDirection: 'row', justifyContent: 'flex-start' },
-  gear: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  header: { position: 'relative', height: 44 },
+  networkBanner: { position: 'absolute', left: '25%', width: '50%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
+  gear: { position: 'absolute', right: 0, top: 0, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   debugText: { position: 'absolute', left: 12, top: 20, width: 320, color: '#ff6b6b', fontSize: 9, textAlign: 'left', flexWrap: 'wrap' },
   errorInfo: { maxWidth: '92%', fontSize: 11, textAlign: 'center', paddingHorizontal: 10, paddingVertical: 4 },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap' },
-  hint: { fontSize: 13, textAlign: 'center' },
+  hint: { fontSize: 14, lineHeight: 21, textAlign: 'center' },
   phase: { fontSize: 11, paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1 },
   info: { flex: 1 },
   glow: { position: 'absolute', top: 0, left: 0, right: 0, height: 260, opacity: 0.9 },

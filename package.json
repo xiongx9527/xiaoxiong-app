@@ -31,23 +31,24 @@
     "deps:restore": "bash scripts/restore-build-deps.sh"
   },
   "dependencies": {
-    "aec-mic": "file:./modules/aec-mic",
     "@agentscope-ai/agentscope": "^0.0.15",
     "@react-native-async-storage/async-storage": "^2.2.0",
+    "@react-native-community/netinfo": "^12.0.1",
     "@siteed/sherpa-onnx.rn": "latest",
+    "aec-mic": "file:./modules/aec-mic",
     "expo-asset": "^58.0.21",
     "expo-audio": "~58.0.12",
     "expo-file-system": "^58.0.15",
+    "expo-image-picker": "~58.0.10",
+    "expo-linear-gradient": "~58.0.4",
     "expo-modules-core": "^58.2.0",
     "expo-speech": "^58.0.4",
     "expo-sqlite": "~58.0.18",
     "react": "19.3.0",
     "react-native": "0.88.1",
     "react-native-microphone-stream": "^1.0.3",
-    "zod": "^4.3.6",
-    "expo-image-picker": "~58.0.10",
-    "expo-linear-gradient": "~58.0.4",
-    "react-native-sound": "^0.13.0"
+    "react-native-sound": "^0.13.0",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",

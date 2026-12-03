@@ -68,7 +68,7 @@ export class ApiAsr implements IAsr {
       xhr.onerror = () => reject(new Error('ASR 网络错误'));
       const form = new FormData();
       form.append('file', { uri: f.uri, type: 'audio/wav', name: fileName } as unknown as Blob);
-      form.append('model', this.cfg.model);
+      // model 不传，沿用服务端全局 STT_PROVIDER / STT_UPSTREAM_MODEL
       xhr.send(form);
     });
     // 清理临时文件

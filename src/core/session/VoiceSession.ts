@@ -18,19 +18,27 @@ import { withRetry } from '../utils/retry';
 import { splitIntoSentences } from '../voice/modelPaths';
 import { SystemTts, isSystemTtsReady } from '../voice/adapters/ttsAdapters';
 import { getWakeConfig } from './wakeConfig';
-import { isAecEnabled } from '../aecConfig';
+import { IdleExitMonitor } from './idleExit';
+import { isBargeInEnabled, getBargeInQueueLength } from '../bargeInConfig';
+import { isAutoExitEnabled } from '../autoExitConfig';
 import { getLlmConfig } from '../llmConfig';
 import { getVadConfig } from '../vadConfig';
 import { StreamingAsr } from '../voice/adapters/streamingAsr';
 import { setTtsPlaybackCallbacks } from '../voice/adapters/ttsAdapters';
-import { playSootheSound, isSootheSoundReady, type SootheSoundKey } from '../audio/sootheSounds';
+import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
+
+/** 提示播放方式：auto=有 MP3 用 MP3 否则 TTS；mp3=强制本地 MP3；tts=强制 TTS 合成 */
+export type PromptMode = 'auto' | 'mp3' | 'tts';
 import {
   configureAudioSession,
   releaseAudioSession,
   onAudioInterrupted,
 } from '../audio/audioSession';
 
-type Phase = 'preparing' | 'idle' | 'wake' | 'listening' | 'thinking' | 'speaking';
+type Phase = 'preparing' | 'failed' | 'idle' | 'wake' | 'listening' | 'thinking' | 'answering' | 'done';
+
+/** 播报结束后的回声静默窗：TTS 尾音+扬声器残留需要时间消散，期间不喂 VAD/ASR */
+const ECHO_GUARD_MS = 1500;
 
 export class VoiceSession {
   readonly id: string;
@@ -44,26 +52,31 @@ export class VoiceSession {
   private streamingAsr: StreamingAsr | null = null;
   /** base_url 不可用时的后台重连定时器：网络恢复后自动连上 */
   private asrReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** WS+HTTP 同域，WS 重试耗尽视为服务不可用：停止采集、静默后台重连，不提示「听不到」 */
+  private asrServiceDown = false;
+  isAsrServiceDown(): boolean { return this.asrServiceDown; }
+  /** 调试：最近一次插话识别的结果（触发次数/文本/是否唤醒词） */
+  private bargeInDebug = { count: 0, text: '', wake: false, ts: 0 };
+  getBargeInDebug(): typeof this.bargeInDebug { return { ...this.bargeInDebug }; }
   private streamPartial = '';   // 当前流式识别草稿
   private currentReply = '';    // 当前播报文本：用于过滤「播报声被识别成插话」的回声
+  private echoClearTimer: ReturnType<typeof setTimeout> | null = null; // 延迟清除比对基准，覆盖播报结束后的尾音
   private lastAsrErrorPromptAt = 0; // ASR 错误语音提示节流（避免重连刷屏时反复播）
 
   /**
-   * 判断识别文字是否是「播报声回声」：与当前播报文本高度相似则丢弃。
-   * 麦克风用 AudioQueue 采集、无系统 AEC，播报声会混入，靠文本相似度兜底。
+   * 判断识别文字是否是「播报声回声」：仅在播报结束后的静默窗内、且与刚播报文本整句高度一致才丢弃。
+   * 注意：绝不能用「字符重合率」比对历史回复——中文常用字少，会把正常识别（如「今天天气」）误杀。
+   * 播报静默窗外一律不判回声，正常说话不受影响。
    */
   private isPlaybackEcho(text: string): boolean {
+    // 静默窗外（currentReply 已清）不判回声，避免误杀正常识别
     const reply = this.currentReply.trim();
     if (!reply) return false;
     const clean = (s: string) => s.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').toLowerCase();
     const a = clean(text), b = clean(reply);
-    if (!a || !b) return false;
-    // 一方是另一方的子串，或字符重合率 > 0.7 → 判为回声
-    if (b.includes(a) || a.includes(b)) return true;
-    const setB = new Set(b);
-    let match = 0;
-    for (const ch of a) if (setB.has(ch)) match++;
-    return match / a.length > 0.7;
+    if (a.length < 4 || b.length < 4) return false;
+    // 只用严格整句包含：回声通常是播报原文的整句或子串；相似度过低时不误判
+    return b.includes(a) || a.includes(b);
   }
   /**
    * 两段慢提示：
@@ -108,15 +121,39 @@ export class VoiceSession {
     const now = Date.now();
     if (now - this.lastAsrErrorPromptAt < 10000) return;
     this.lastAsrErrorPromptAt = now;
-    this.prompt('soothe.asr', undefined, 'asr.failed');
+    this.playPrompt('soothe.asr', undefined, 'asr.failed');
   }
 
-  /** ASR/LLM 报错时结束本轮：回到 idle 并发 ttsEnd 让界面清空定稿队列、恢复待唤醒 */
+  /** 回答/播报流程进行中：为 true 时不安排「还在吗」（避免正在回答却提示还在吗） */
+  private answeringActive = false;
+  /** ASR 识别在途（onSpeechEnd→识别完成）：为 true 时不安排「还在吗」 */
+  private recognizing = false;
+  /** 进入「识别中」的时间戳：识别太快时也要让进度环至少可见一小段时间 */
+  private recognizingStartedAt = 0;
+  /** KWS 模型加载期间的音频缓存（约 3s）：就绪后回放，避免第一遍唤醒词丢失 */
+  private preKwsBuffer: Int16Array[] = [];
+  /** 正在听的子状态：采集中 / ASR识别中 / ASR识别成功 / ASR识别失败 */
+  private asrState: 'collecting' | 'recognizing' | 'success' | 'failed' = 'collecting';
+  getAsrState(): typeof this.asrState { return this.asrState; }
+  /** 切换识别子状态并立即通知 UI（不等定时器轮询，图标和文字同步） */
+  private setAsrState(s: typeof this.asrState): void {
+    if (this.asrState === s) return;
+    if (s === 'recognizing') this.recognizingStartedAt = Date.now();
+    this.asrState = s;
+    this.emit('asrStateChange', s);
+  }
+  /** ASR WS 是否已就绪（连接中时为 false） */
+  getAsrReady(): boolean { return this.streamingAsr?.isReady() ?? false; }
+  /** 本次识别是否为插话（触发时看主流程状态：不是识别中就是插话） */
+  private currentIsBargeIn = false;
+
+  /** ASR/LLM 报错时结束本轮：也走 done 终态（思考/播报失败都是流程完成），统一收口 */
   private endRoundOnError(): void {
     this.stopThinkingSlow();
-    this.setPhase('idle');
     this.streamPartial = '';
     this.emit('ttsEnd');
+    // 思考失败也算整个流程完成 → done，之后由 completeAnswer 出栈/回听态
+    this.completeAnswer();
   }
   /** 播报「我在」等提示音期间门控 VAD，避免把自己的声音当成用户指令定稿 */
   private ducking = false;
@@ -126,29 +163,58 @@ export class VoiceSession {
   private setDucking(on: boolean, durationMs = 0): void {
     if (this.duckTimer) { clearTimeout(this.duckTimer); this.duckTimer = null; }
     this.ducking = on;
+    this.idleExitCheck(); // 门控变化重算「还在吗」计时
     if (on && durationMs > 0) {
-      this.duckTimer = setTimeout(() => { this.ducking = false; this.duckTimer = null; }, durationMs);
+      this.duckTimer = setTimeout(() => { this.ducking = false; this.duckTimer = null; this.idleExitCheck(); }, durationMs);
     }
   }
   private offAudioInterrupt: (() => void) | null = null;
   private _sentenceFromHandler = false;
   private ttsWatchdog: ReturnType<typeof setTimeout> | null = null;
-  /** 唤醒后无响应计时器：先问「还在吗」，再无响应则自动退下 */
-  private idleTimers: ReturnType<typeof setTimeout>[] = [];
+  /** 空闲退下状态机（独立监听「还在吗/退下」两段静音，统一 arm/cancel） */
+  private readonly idleMonitor: IdleExitMonitor;
+
+  /** 调试：距「还在吗」/「退下」还剩多少毫秒 */
+  getIdleDebug(): { stage: number; toStillThereMs: number; toExitMs: number; canPrompt: boolean } {
+    return this.idleMonitor.getDebug();
+  }
   /** 每轮对话递增；超时/失败后旧请求迟到的回调（onToken/onSentence）据此丢弃 */
   private generation = 0;
   /** 用户是否正在说话（VAD 语音区间内）：退下计时只在「正在听且未识别」时生效 */
   private speechActive = false;
+  /** KWS 模型是否加载成功：失败时禁止一切唤醒 */
+  private kwsReady = false;
+  /** TTS 整段失败兜底：同一轮（generation）只播一次 MP3，避免多句失败重复提示 */
+  private ttsFailureNotifiedGeneration = -1;
 
   constructor(
     private readonly components: VoiceComponents,
     private readonly config: VoiceSessionConfig = DEFAULT_SESSION_CONFIG,
   ) {
     this.id = `vs-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    this.idleMonitor = new IdleExitMonitor({
+      getState: () => ({
+        phase: this.phase, speechActive: this.speechActive, recognizing: this.recognizing,
+        answeringActive: this.answeringActive, ducking: this.ducking, disposed: this.disposed,
+      }),
+      getTiming: () => getWakeConfig(),
+      onStillThere: () => { this.setDucking(true, 1500); this.playPrompt('wake.stillThere'); },
+      onExit: () => { this.setDucking(true); this.playPrompt('wake.bye'); this.interrupt(); },
+    });
     // TTS 真正出声时：停慢提示 + 门控 VAD/ASR（播报声不被识别）；播完结束 speaking 态
     setTtsPlaybackCallbacks(
-      () => { this.stopThinkingSlow(); this.setDucking(true); },
-      () => this.notifySpeechDone(true), // ducking 在整个播报结束（notifySpeechDone）时统一解除
+      // TTS 真正出声：用 bargeInMode 高阈值过滤播报声，而不是 ducking 完全掐断 VAD。
+      // 之前 ducking=true 让 feedAudio 直接 return，播报期间插话/唤醒词兜底都收不到音频。
+      () => {
+        this.stopThinkingSlow();
+        if (isBargeInEnabled()) this.components.vad.setBargeInMode?.(true);
+        // 不再压低播报音量：AEC 已真正启用（voice processing 消除回声），KWS 能直接听到
+        // 唤醒词，无需靠压低 TTS 帮忙。之前这里一开播就压到 0.5，全程小声；且播报被
+        // 打断时 onDone 不触发，音量永久卡在 0.5，连「我在」提示音都变小。
+      },
+      () => {
+        this.notifySpeechDone(true); // 播报结束统一收尾
+      },
       () => this.feedTtsWatchdog(), // 每段播完喂看门狗，多段串行不会误超时
     );
   }
@@ -165,7 +231,10 @@ export class VoiceSession {
     this.listeners.forEach(cb => cb(event));
   }
 
-  private setPhase(p: Phase): void { this.phase = p; }
+  private setPhase(p: Phase): void {
+    this.phase = p;
+    this.idleExitCheck(); // 状态变化即重算「还在吗」计时：非听态一律清零
+  }
 
   get currentPhase(): Phase { return this.phase; }
 
@@ -177,6 +246,7 @@ export class VoiceSession {
     // 但仍继续启动 VAD，让 push-to-talk（按键说话）可用。
     try {
       await kws.start();
+      this.kwsReady = true;
       kws.onKeywordDetected(async keyword => {
         if (this.disposed) return;
         // 任何阶段检测到唤醒词，都先彻底清理：
@@ -190,13 +260,18 @@ export class VoiceSession {
         // 终止一切：停 TTS（作废合成/播放队列 + 停止当前播放）
         void this.components.tts.stop();
         // 播报/思考中还要停掉播报状态与慢提示
-        if (this.phase === 'speaking' || this.phase === 'thinking') {
+        if (this.phase === 'answering' || this.phase === 'thinking') {
           await this.interrupt();
         }
         this.emit('wake', keyword);
         await this.beginListening();
       });
+      // 回放模型加载期间缓存的音频：用户第一遍「你好小熊」可能就落在这段里
+      const buffered = this.preKwsBuffer;
+      this.preKwsBuffer = [];
+      for (const frame of buffered) kws.feedAudio(frame);
     } catch (err) {
+      this.kwsReady = false;
       this.emit('error', undefined, {
         error: err as Error,
         reason: 'kws-unavailable',
@@ -212,6 +287,9 @@ export class VoiceSession {
 
     vad.onSpeechStart(() => {
       this.speechActive = true;
+      // 一开口就是「识别中」：VAD 确认语音后 ASR 已在流式识别，进度环要立刻出现；
+      // 「采集中」只表示等待用户开口（声波），不再覆盖说话全过程。
+      this.setAsrState('recognizing');
       this.cancelIdleTimers();
       // 每轮说话都确保有流式 ASR 连接：上一轮 finish 后会关闭，这里重建，
       // 否则第二轮音频推不进 WS、只能走会报错的 HTTP 回退。
@@ -221,24 +299,42 @@ export class VoiceSession {
     vad.onSpeechEnd(async segment => {
       if (this.disposed) return;
       this.speechActive = false;
-      if (this.phase === 'listening') {
-        await this.handleUtterance(segment);
-      } else if (this.phase === 'thinking' || this.phase === 'speaking') {
-        // 插话只在 AEC 开启时处理：AEC 关闭时播报期间的音频（含回声）一律忽略
-        if (this.ducking) return; // 播报门控中：这段是播报声/残留，不是用户插话
-        if (isAecEnabled()) await this.handleBargeIn(segment);
+      // 触发识别的那一刻看主流程状态，决定这是正常识别还是插话
+      const isBargeIn = this.isBargeInAtTrigger();
+      if (!isBargeIn && this.phase !== 'listening' && !this.recognizing) return;
+      if (this.ducking && this.phase !== 'listening') return; // 播报门控中：播报声/残留，不是插话
+      if (isBargeIn && !isBargeInEnabled()) return;           // 插话开关关闭时不处理
+      // 播报期插话：VAD 的 bargeInMode 高阈值已确认是真人说话（播报声过不了阈值），
+      // 不再要求 AEC ready——AEC 是 speechStart 时异步开的，等它 ready 会错过这段插话。
+      // WS 还没连上就不采集这段（避免连接问题产生乱码）。
+      // 但插话例外：播报期刚建的 ASR 连接还没 ready，且插话走 HTTP 兜底（VAD segment），
+      // 若这里挡掉，播报期「你好小熊」永远识别不到。
+      if (!isBargeIn && this.streamingAsr && !this.streamingAsr.isReady()) {
+        this.setAsrState('failed');
+        this.recognizing = false;
+        this.emit('asrFinal', '');
+        return;
       }
+      await this.handleUtterance(segment, isBargeIn);
     });
 
-    this.setPhase('idle');
-    this.emit('ready'); // 准备完成 → 界面进入待唤醒
+    if (this.kwsReady) {
+      this.setPhase('idle');
+      this.emit('ready'); // 准备完成 → 界面进入待唤醒
+    } else {
+      // KWS 加载失败：致命状态，禁止一切唤醒（只能重试）
+      this.setPhase('failed');
+      this.emit('failed');
+    }
     void asr;
   }
 
-  /** 按键说话：跳过 KWS，直接进入监听 */
+  /** 按键说话：跳过 KWS，直接进入监听（KWS 加载失败时禁止） */
   async pushToTalk(): Promise<void> {
+    // KWS 加载失败/加载中：禁止一切唤醒（模型没就绪，唤不醒）
+    if (!this.kwsReady) return;
     // 唤醒/监听中再点 → 退下；其余情况（idle）→ 进入监听
-    if (this.phase === 'wake' || this.phase === 'listening' || this.phase === 'speaking') {
+    if (this.phase === 'wake' || this.phase === 'listening' || this.phase === 'answering') {
       await this.interrupt();
       return;
     }
@@ -251,28 +347,50 @@ export class VoiceSession {
    * WS 握手异步进行，握手完成前的 PCM 由 StreamingAsr 内部缓冲，不丢字。
    */
   private ensureStreamingAsr(): void {
-    if (this.streamingAsr) return; // 已建且未关闭（正在接收）
+    // 已有可用连接 = 服务正常，立即清 DOWN（避免旧错误残留导致误报服务不可用）
+    if (this.streamingAsr?.isReady()) { this.asrServiceDown = false; return; }
+    if (this.streamingAsr) return; // 正在连接中
     if (!config.asr.api) return;
+    this.asrServiceDown = false;
     this.cancelAsrReconnect();
     const sasr = new StreamingAsr(config.asr.api);
     this.streamingAsr = sasr;
     void sasr.open({
       onPartial: (text, isFinal) => {
+        // 收到服务端消息 = 服务可用，清掉任何残留的 DOWN 标记
+        this.asrServiceDown = false;
         this.streamPartial = text;
         // isFinal 由 handleUtterance 统一 emit asrFinal 并入队，避免重复入队
-        if (!isFinal) this.emit('asrPartial', text);
+        // 回声 partial 直接丢弃（与最近播报高度相似），否则草稿区会一直挂着播报文字
+        if (!isFinal && !this.isPlaybackEcho(text)) {
+          // 文字一出现就切「ASR识别中」图标：原来要等说完（speechEnd）才切，
+          // 而流式 partial 在说话过程中就返回，导致文字先出、图标后到。
+          this.setAsrState('recognizing');
+          // 同一套识别：插话的 partial 走 bargeInText 通道，正常识别走 asrPartial
+          if (this.currentIsBargeIn) this.emit('bargeInText', text);
+          else this.emit('asrPartial', text);
+        }
       },
-      onError: (e) => {
-        this.emit('error', undefined, { error: e, phase: 'asr-ws' });
-        // 识别过程中 ASR 不可用：播一次「没听清，请再说一遍」MP3 提示
-        this.promptAsrFailure();
+      onError: () => {
+        // 只认「当前连接且未就绪」的错误：旧连接关闭/完成时的 error 不能把已恢复的服务标成 DOWN。
+        if (this.streamingAsr === sasr && !sasr.isReady()) {
+          this.asrServiceDown = true; // 静默，不弹「听不到」提示
+        }
+        // 若主流程正占用（answeringActive=true）而 phase 已回听态（这轮实际已结束），
+        // 清掉残留标记并出队，否则队列永久卡死。
+        if (this.answeringActive && (this.phase === 'listening' || this.phase === 'idle')) {
+          this.answeringActive = false;
+          this.completeAnswer();
+        }
       },
     }).then(() => {
-      // 连上了：停掉后台重连
+      // 连上了：停掉后台重连，恢复采集
+      this.asrServiceDown = false;
       this.cancelAsrReconnect();
     }).catch(() => {
       if (this.streamingAsr === sasr) this.streamingAsr = null;
-      // base_url 不可用：后台定时重试，网络恢复后自动连上（不刷屏报错，静默进行）
+      this.asrServiceDown = true;
+      // base_url 不可用：后台定时重试，网络恢复后自动连上（静默进行）
       this.scheduleAsrReconnect();
     });
   }
@@ -284,7 +402,7 @@ export class VoiceSession {
       this.asrReconnectTimer = null;
       if (this.disposed) return;
       // 仅在没有可用连接时才重试；speaking 时不建连，避免与播报抢资源
-      if (!this.streamingAsr && this.phase !== 'speaking') this.ensureStreamingAsr();
+      if (!this.streamingAsr && this.phase !== 'answering') this.ensureStreamingAsr();
       else if (!this.streamingAsr) this.scheduleAsrReconnect();
     }, 3000);
   }
@@ -305,14 +423,14 @@ export class VoiceSession {
     this.ensureStreamingAsr();
     this.setPhase('listening');
     this.emit('listening');
-    // 播「我在」期间门控 VAD/KWS：避免自己的声音被当成用户指令定稿。
-    // 流式 ASR 仍持续收音频，用户紧接着说的话会实时出现在草稿区。
+    // 唤醒/回听态 = 采集中（声波），清掉上一轮的 success/failed/recognizing 残留
+    this.setAsrState('collecting');
+    // 播「我在」期间门控 VAD（自己的声音，不识别）；播完立即解除，不续静默窗——
+    // 之前 setDucking(true,3000) + finally 再续 1.5s，导致唤醒后 4.5s 采不到用户紧跟的话。
+    // 超时保险 1.5s（回调丢失时兜底解除），正常播完 ~1s 就解除。
     if (config.voicePrompts !== false) {
-      // 播「我在」门控 VAD/KWS，带 3s 超时保险（播放回调丢失也能解除）
-      this.setDucking(true, 3000);
-      void playSootheSound('wake.ack')
-        .catch(() => undefined)
-        .finally(() => { this.setDucking(false); });
+      // 和其他提示音统一走 playPromptMp3：播放期间门控，播完立即解除（不续静默窗）
+      this.playPromptMp3('wake.ack');
     }
     this.scheduleIdleExit();
   }
@@ -320,51 +438,56 @@ export class VoiceSession {
   /** 音频馈入：由麦克风 PCM 流调用；播报期间可选暂停 VAD/ASR，但 KWS 始终工作以支持唤醒词打断 */
   feedAudio(pcm: Int16Array): void {
     if (this.disposed) return;
-    // KWS 始终喂：播报期间喊「你好小熊」要能打断（系统 AEC 消除回声 + 唤醒词阈值防误触）
-    this.components.kws.feedAudio(pcm);
+    // KWS 始终喂：播报期间喊「你好小熊」要能打断（系统 AEC 消除回声 + 唤醒词阈值防误触）。
+    // 模型还在加载（kwsReady=false）时先缓存最近 ~3s 音频，加载完回放——
+    // 否则 App 启动后第一遍「你好小熊」正好落在加载期，被直接丢弃，用户要喊两遍。
+    if (!this.kwsReady) {
+      this.preKwsBuffer.push(pcm);
+      if (this.preKwsBuffer.length > 30) this.preKwsBuffer.shift();
+    } else {
+      this.components.kws.feedAudio(pcm);
+    }
     // paused 只停 VAD/ASR（AEC 关闭时播报暂停采集），不影响 KWS
     if (this.paused) return;
-    // 提示音门控（ducking）与播报阶段（speaking）一律不喂 VAD/ASR：
-    // 系统 AEC 无法 100% 消除播报声，只要喂进去就可能被识别成文字（反复出 bug）。
-    // 彻底杜绝：speaking 期间不采集。KWS 始终喂，唤醒词打断不受影响。
-    if (this.ducking || this.phase === 'speaking') return;
-    // 流式 ASR：listening 时把 PCM 逐帧推给 WS（边说边传，WAV 头由内部处理）
-    if (this.phase === 'listening' && this.streamingAsr) {
+    // 提示音门控（ducking）期间不喂 VAD/ASR（自己的提示声，防误识别）。
+    // 插话检测门槛：插话开关必须开。KWS 始终喂，唤醒词打断不受影响。
+    const bargeInOn = isBargeInEnabled();
+    if (this.ducking) return;
+    // WS+HTTP 同域都不可用：不采集（不喂 VAD/ASR），静默等后台重连恢复
+    if (this.asrServiceDown) return;
+    const canDetectSpeech = this.phase === 'listening'
+      || (this.phase === 'thinking' && bargeInOn)
+      // 播报期始终让 VAD 跑（高阈值过滤播报声）：检测到人声就把 TTS 音量压低，
+      // 播报声小了本地 KWS 才听得到「你好小熊」——这是没 AEC 时唯一的打断路径。
+      // 是否真的做插话识别另由 onSpeechEnd 的 AEC 门槛决定。
+      || (this.phase === 'answering' && bargeInOn);
+    if (!canDetectSpeech) return;
+    // 本地门控：先让 VAD 判定这一帧是不是人声，只把人声喂给 ASR。
+    // 静音/环境噪音/播报残留一律不送，避免服务端把它们识别成乱码。
+    const isVoice = this.components.vad.feedAudio(pcm);
+    // 本地过滤（不追求 100%，挡住大多数干扰）：
+    // ① 设备正在播放声音（自己的 TTS/提示音）→ 麦克风多是播放声，不喂 ASR
+    // ② VAD 判定为非人声帧（静音/环境噪音）→ 不喂 ASR
+    // KWS 始终在喂，播报期间喊「你好小熊」仍可打断。
+    if (this.phase === 'listening' && this.streamingAsr && isVoice && !isAudioPlaying()) {
       this.streamingAsr.feed(pcm);
     }
-    // speaking 已在上面排除（不喂 VAD，杜绝播报声被识别）；这里只喂 listening/thinking
-    if (this.phase === 'listening' || this.phase === 'thinking') {
-      this.components.vad.feedAudio(pcm);
-    }
   }
 
-  /** 取消唤醒后的「还在吗/自动退下」计时器 */
-  private cancelIdleTimers(): void {
-    this.idleTimers.forEach(t => clearTimeout(t));
-    this.idleTimers = [];
+  /** 取消「还在吗/退下」（委托 idleMonitor） */
+  private cancelIdleTimers(): void { this.idleMonitor.cancel(); }
+
+  /** 状态变化统一触发重算（委托 idleMonitor）；自动退下关闭时不安排任何退下计时 */
+  private idleExitCheck(): void {
+    if (!isAutoExitEnabled()) { this.idleMonitor.cancel(); return; }
+    this.idleMonitor.sync();
   }
 
-  /** 唤醒后安排：先问「还在吗」，再无响应则自动退下 */
-  private scheduleIdleExit(): void {
-    this.cancelIdleTimers();
-    const { promptMs, exitMs } = getWakeConfig();
-    // 第一段静音 promptMs → 播「还在吗」
-    // 兜底：只在「正在听 + 没在识别 + 没在播报门控」时才提示，其它状态一律不算
-    const canPrompt = () => this.phase === 'listening' && !this.speechActive && !this.ducking;
-    this.idleTimers.push(setTimeout(() => {
-      if (this.disposed || !canPrompt()) return;
-      // 播报期间门控 VAD，避免自己的声音触发 speechStart 取消退下计时
-      this.setDucking(true, 1500);
-      this.prompt('wake.stillThere');
-      // 第二段静音 exitMs → 自动退下
-      this.idleTimers.push(setTimeout(() => {
-        if (this.disposed || !canPrompt()) return;
-        this.setDucking(true);
-        this.prompt('wake.bye');
-        this.interrupt();
-      }, exitMs));
-    }, promptMs));
-  }
+  /** 是否允许提示「还在吗」（委托 idleMonitor） */
+  private canIdlePrompt(): boolean { return this.idleMonitor.getDebug().canPrompt; }
+
+  /** 兼容旧调用：经 idleExitCheck 统一判断自动退下开关 */
+  private scheduleIdleExit(): void { this.idleExitCheck(); }
 
   /** 打断：停止 TTS 与 LLM 生成，回到可唤醒状态 */
   async interrupt(): Promise<void> {
@@ -373,13 +496,18 @@ export class VoiceSession {
     this.generation++; // 打断即作废当前轮，迟到结果不播报
     this.abortController?.abort();
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
+    if (this.answerGuardTimer) { clearTimeout(this.answerGuardTimer); this.answerGuardTimer = null; }
+    this.answeringActive = false;
     this.paused = false;
-    this.setDucking(false);
+    // 打断后播报尾音还在麦克风里：设 1.5s 静默窗，期间 KWS 仍可唤醒，
+    // 但 ASR/VAD 暂停，避免尾音被当成新指令识别成乱码。
+    this.setDucking(true, ECHO_GUARD_MS);
     this.components.vad.setBargeInMode?.(false);
     this.cancelAsrReconnect();
     this.streamingAsr?.close();
     this.streamingAsr = null;
     this.streamPartial = '';
+    if (this.echoClearTimer) { clearTimeout(this.echoClearTimer); this.echoClearTimer = null; }
     this.currentReply = '';
     // 先同步回到 idle 并通知（点击立即响应，不被异步清理卡住）
     this.setPhase('idle');
@@ -407,44 +535,79 @@ export class VoiceSession {
         void new SystemTts().enqueue(text).catch(() => {
           // 系统 TTS 也故障：切静态 MP3（本地打包，最可靠）
           if (soundKey && isSootheSoundReady(soundKey)) {
-            void playSootheSound(soundKey).catch(() => undefined);
+            this.playPromptMp3(soundKey);
           }
         });
         return;
       }
       // 无系统 TTS：直接切静态 MP3
       if (soundKey && isSootheSoundReady(soundKey)) {
-        void playSootheSound(soundKey).catch(() => undefined);
+        this.playPromptMp3(soundKey);
       }
       // 都没有则无声，文字已在上层 emit
     });
   }
 
   /** 语音/文字双通道提示：不看屏幕时也能感知状态（开车/闭眼/盲用） */
-  private prompt(key: string, params?: Record<string, string>, soundKey?: SootheSoundKey): void {
+  /** 统一播放提示 MP3：播放期间门控 VAD/ASR，避免自己的提示音（我在/让我想想/正在识别…）
+   *  被麦克风收进去识别成用户说话。8s 超时保险，防止播放回调丢失导致永久门控。 */
+  private playPromptMp3(key: SootheSoundKey): void {
+    this.setDucking(true, 8000);
+    void playSootheSound(key)
+      .catch(() => { /* 播报失败不中断会话 */ })
+      .finally(() => { this.setDucking(false); });
+  }
+
+  /**
+   * 统一提示播放入口：TTS 和 MP3 都从这里走。
+   * mode='auto'（默认）有对应 MP3 就播 MP3，没有就 TTS 合成；
+   * mode='mp3' 强制本地 MP3（提示音，绝不合成）；mode='tts' 强制 TTS 合成。
+   */
+  private playPrompt(
+    key: string,
+    params?: Record<string, string>,
+    soundKey?: SootheSoundKey,
+    mode: PromptMode = 'auto',
+  ): void {
     const text = t(key, params);
     // 唤醒问候/告别：直接播预录制 MP3（"小熊"voice），不走 TTS 合成、不往对话卡片塞文字
     const mp3Key = (key === 'wake.ack' || key === 'wake.stillThere' || key === 'wake.bye') ? key as SootheSoundKey : soundKey;
-    // 必须用 MP3 播报（不用系统 TTS 合成）
-    if (mp3Key && isSootheSoundReady(mp3Key)) {
+    if (mode !== 'tts' && mp3Key && isSootheSoundReady(mp3Key)) {
       // 唤醒提示音播完保持 listening（等用户说话），不发 ttsEnd（否则界面会退回待唤醒）
-      void playSootheSound(mp3Key).catch(() => { /* 播报失败不中断会话 */ });
-      return; // 关键：MP3 播报后不再走系统 TTS，也不显示文字
+      this.playPromptMp3(mp3Key);
+      return; // MP3 播报后不再走系统 TTS，也不显示文字
     }
     this.emit('llmDelta', text);
     this.speakWithFallback(text, soundKey);
   }
 
-  /** TTS 安全播报：失败重试 + 全失败时兜底文字/系统提示（语音安抚不能靠坏掉的 TTS） */
-  private safeSpeak(text: string): void {
-    const { tts } = this.components;
-    void withRetry(() => tts.enqueue(text), {
-      retries: config.retryTimes ?? 2,
-      onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'tts', attempt: n }),
-    }).catch((e: Error) => {
+  /**
+   * 整段播报统一入口：每句失败都收口到这里，同一轮（generation）只兜底一次。
+   * TTS 合成/播放失败时 enqueue 会 reject —— 不再静默吞掉。
+   * 兜底用本地 MP3（tts.failed），不依赖坏掉的远程 TTS；整段只播一次。
+   */
+  private speak(text: string): void {
+    const gen = this.generation;
+    // 合成开始就喂狗：合成本身可达 7s+，多句串行时不该把下一段合成时间算进超时
+    this.feedTtsWatchdog();
+    void this.components.tts.enqueue(text).catch(async (e: Error) => {
+      // 主 TTS 依赖网络，断网必失败：先切系统 TTS（OS 自带、零网络），成功就不算播报失败
+      if (isSystemTtsReady()) {
+        try {
+          await new SystemTts().enqueue(text);
+          return; // 系统 TTS 兜底成功 → notifyTtsDone → ttsEnd，UI 显示正常播完
+        } catch { /* 系统 TTS 也失败，继续走失败提示 */ }
+      }
+      // 播报失败也算「播报结束」：显示失败态并走统一收尾（清 answeringActive / 出队 / 回听态）
       this.emit('error', undefined, { error: e, phase: 'tts' });
-      // TTS 自身失败，无法语音安抚；UI 显示兜底文字（soothe.tts）
-      this.emit('llmDelta', t('soothe.tts', { text }));
+      if (this.ttsFailureNotifiedGeneration !== gen) {
+        this.ttsFailureNotifiedGeneration = gen;
+        if (isSootheSoundReady('tts.failed')) {
+          this.playPromptMp3('tts.failed');
+        }
+      }
+      // 无论第几句失败，都完成本轮流程（ttsStatus 保持 failed，由 ttsEnd 前的 error 已设置）
+      if (this.phase === 'answering') this.notifySpeechDone(false);
     });
   }
 
@@ -464,7 +627,7 @@ export class VoiceSession {
       if (cancelled || count > max) return;
       timer = setTimeout(() => {
         if (cancelled) return;
-        this.prompt(key, undefined, soundKey);
+        this.playPrompt(key, undefined, soundKey);
         count++;
         schedule(Math.min(delay * 2, cap)); // 指数递增，到 cap 封顶
       }, delay);
@@ -473,24 +636,107 @@ export class VoiceSession {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }
 
-  /** 插话：识别并显示文字，不打断当前思考/播报、不入定稿队列 */
-  private async handleBargeIn(audio: Int16Array): Promise<void> {
-    if (!config.asr.api) return;
-    // 过滤 <300ms 的短段（TTS 尾音/残留回声），避免误触发
-    if (audio.length < 16000 * 0.3) return;
-    try {
-      const sasr = new StreamingAsr(config.asr.api);
-      const text = (await sasr.transcribeSegment(audio)).trim();
-      // 过滤播报声回声：识别文本与正在播报的内容高度相似 → 是小熊自己的声音，丢弃
-      if (!text || this.isPlaybackEcho(text)) return;
-      // 独立事件通道：入队会破坏当前轮队列消费（插话没有对应 ttsEnd 出队）
-      this.emit('bargeInText', text);
-    } catch (e) {
-      this.emit('error', undefined, { error: e as Error, phase: 'asr-bargein' });
-    }
+  /** 插话队列：识别成功但当前流程未结束的插话，排队等出栈升级为正流程 */
+  private pendingUtterances: string[] = [];
+  /** 调试/UI：当前排队数 */
+  getPendingCount(): number { return this.pendingUtterances.length; }
+  /** 调试/UI：当前排队的内容列表 */
+  getPendingList(): string[] { return [...this.pendingUtterances]; }
+  /** 调试：主流程是否占用（影响出栈） */
+  private lastSegmentLen = 0;
+  getFlowDebug(): { answeringActive: boolean; mainRunning: boolean; phase: string; lastSeg: number } {
+    return { answeringActive: this.answeringActive, mainRunning: this.isMainFlowRunning(), phase: this.phase, lastSeg: this.lastSegmentLen };
   }
 
-  private async handleUtterance(audio: Int16Array): Promise<void> {
+  /**
+   * 统一队列模型：所有识别结果（新流程/插话）都入队。
+   * 入队后交给监督者 drainIfIdle：主流程空闲就出栈，忙就继续排队。
+   */
+  private enqueueUtterance(text: string, isBargeIn = false): void {
+    if (!text.trim()) return;
+    // 识别中至少展示 900ms：识别太快时进度环一闪而过，用户看不到「识别中」。
+    // 只延迟 UI 子状态，不影响入队/出栈/LLM 的业务时序。
+    const elapsed = Date.now() - this.recognizingStartedAt;
+    if (elapsed >= 900) this.setAsrState('success');
+    else setTimeout(() => this.setAsrState('success'), 900 - elapsed);
+    this.pendingUtterances.push(text);
+    if (this.pendingUtterances.length > getBargeInQueueLength()) this.pendingUtterances.shift();
+    // 入队只清识别态，不显示文字到「我说」框——排队中的文字不该显示，出栈时才显示
+    this.emit('asrFinal', '');
+    this.emit('queued'); // UI 更新排队数
+    if (isBargeIn) this.emit('bargeInText', text); // 插话同时实时显示
+    // 主流程忙→留队列、phase 不变（UI 靠排队数体现）；空闲→直接出栈处理
+    this.drainIfIdle();
+  }
+
+  /** 监督者：主流程空闲（不在 thinking/answering/done、且 answeringActive=false）才出栈 */
+  private isMainFlowRunning(): boolean {
+    return this.answeringActive || this.phase === 'thinking' || this.phase === 'answering';
+  }
+  private answerGuardTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private drainIfIdle(force = false): boolean {
+    if (!force && (this.isMainFlowRunning() || this.phase === 'done') || !this.pendingUtterances.length) return false;
+    const next = this.pendingUtterances.shift()!;
+    this.answeringActive = true;
+    // 兜底：设了 answeringActive 后若 40s 内没走完（LLM/TTS 异常未收口），
+    // 强制清理并出栈下一条，避免队列永久卡死。
+    if (this.answerGuardTimer) clearTimeout(this.answerGuardTimer);
+    this.answerGuardTimer = setTimeout(() => {
+      this.answerGuardTimer = null;
+      if (this.answeringActive) {
+        this.answeringActive = false;
+        this.completeAnswer();
+      }
+    }, 40000);
+    this.emit('queued');         // 数量变化通知（出栈后）
+    this.emit('asrFinal', next); // 出栈后才显示到「我说」框
+    void this.processText(next);  // 出栈 → processText 内部 setPhase('thinking')
+    return true;
+  }
+
+
+  /**
+   * 触发识别那一刻判断是不是插话：
+   * - 已在识别中（recognizing=true）→ 自己就是主流程，不是插话
+   * - phase=thinking/answering（主流程在跑）→ 插话
+   */
+  private isBargeInAtTrigger(): boolean {
+    return !this.recognizing && (this.phase === 'thinking' || this.phase === 'answering');
+  }
+
+  /** 识别文本是否含唤醒词（播报期 KWS 被播报声干扰时的兜底通道）。
+   *  注意变量名不能叫 t，否则遮蔽 i18n 的 t()。 */
+  private isWakeWordInText(text: string): boolean {
+    const clean = (s: string) => s.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '').toLowerCase();
+    const txt = clean(text);
+    if (!txt) return false;
+    const kw = clean(t('kws.keyword')); // 中文「你好小熊」/ 英文「hixiaoxiong」
+    if (kw && txt.includes(kw)) return true;
+    // 常见 ASR 变体：「小熊」「你好…熊」
+    return txt.includes('小熊') || (txt.includes('你好') && txt.includes('熊'));
+  }
+
+  /**
+   * 唯一语音识别入口（正常识别与插话共用）：
+   * - isBargeIn=false：主流程空闲时的正常识别，失败提示「没听清」
+   * - isBargeIn=true：主流程忙时的插话识别，失败静默
+   * 识别成功后都走 enqueueUtterance，由 drainIfIdle 决定是否出栈。
+   */
+  private async handleUtterance(audio: Int16Array, isBargeIn = false): Promise<void> {
+    // 设备正在播报/播提示音时，VAD 提交的多半是播放声，直接丢弃——
+    // 否则播放声会经 ASR（尤其 HTTP 兜底）被当成用户指令送进 LLM。
+    if (isAudioPlaying() && !isBargeIn) {
+      this.setAsrState('failed');
+      this.recognizing = false;
+      this.emit('asrFinal', '');
+      return;
+    }
+    this.lastSegmentLen = audio.length;
+    this.currentIsBargeIn = isBargeIn;
+    if (isBargeIn) this.bargeInDebug = { count: this.bargeInDebug.count + 1, text: '', wake: false, ts: Date.now() };
+    this.recognizing = true; // 识别在途 → canPrompt 为 false，不提示「还在吗」
+    this.setAsrState('recognizing');
     const { asr, aiHandler, llm, tts } = this.components;
     const retries = config.retryTimes ?? 2;
     const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
@@ -516,14 +762,36 @@ export class VoiceSession {
     } catch (e) {
       clearAsrSlow();
       this.generation++;
-      this.emit('error', undefined, { error: e as Error, phase: 'asr' });
-      this.promptAsrFailure(); // 语音安抚：没听清，请再说一遍（与连接错误共用节流，一轮只播一次）
-      this.endRoundOnError();
+      // 识别失败：正常识别提示「没听清」；插话失败静默，不打扰主流程
+      if (!isBargeIn) {
+        this.emit('error', undefined, { error: e as Error, phase: 'asr' });
+        this.promptAsrFailure();
+      }
+      // 识别失败不算回答流程，继续听（不回 idle），让用户可以再说一句
+      this.setAsrState('failed');
+      this.recognizing = false;
+      this.emit('asrFinal', ''); // 空文本：让 App 清 recognizing/光球恢复，不入队（enqueue 跳过空）
+      if (!isBargeIn) {
+        this.setPhase('listening');
+        this.ensureStreamingAsr();
+        this.scheduleIdleExit();
+      }
       return;
     } finally {
       clearAsrSlow();
       this.streamingAsr?.close();
       this.streamingAsr = null;
+    }
+    // 去掉残留的唤醒词前，先用原始文本判断是否是唤醒词（播报期 ASR 兜底打断）。
+    // 之前在 replace 之后判断，唤醒词已被删掉，永远判不出来——这才是打断失败的真正原因。
+    if (this.currentIsBargeIn && this.isWakeWordInText(text)) {
+      this.currentIsBargeIn = false;
+      this.bargeInDebug = { ...this.bargeInDebug, text, wake: true }; // 诊断：识别为唤醒词→打断
+      this.emit('wake', text);
+      void this.components.tts.stop();
+      await this.interrupt();
+      await this.beginListening();
+      return;
     }
     // 去掉残留的唤醒词（唤醒后立即说话时，唤醒词音频常被 ASR 一起识别）：
     // 支持开头及任意位置的「你好小熊/你好 小熊/小熊/你好」，兼容空格与标点分隔。
@@ -531,10 +799,43 @@ export class VoiceSession {
       .replace(/^(你好\s*小熊|小熊|你好)[，,。！!\s]*/, '')
       .replace(/(你好\s*小熊)[，,。！!\s]*/g, '')
       .trim();
-    if (!text.trim()) { this.setPhase('idle'); return; }
+    // 空结果 / 纯标点（短噪音被识别成「。」「，」等）：都算没听清，不进队列
+    if (!text.trim() || !/[\u4e00-\u9fa5a-zA-Z0-9]/.test(text)) {
+      // 空识别结果（WS 连不上/没听清）：清识别状态、发空 asrFinal 让 UI 退出识别中，
+      // 回听态并重建 ASR，避免卡死在 recognizing
+      this.setAsrState('failed');
+      this.recognizing = false;
+      this.emit('asrFinal', '');
+      this.setPhase('listening');
+      this.ensureStreamingAsr();
+      this.scheduleIdleExit();
+      return;
+    }
+    // 播报回声兜底：播报结束后的静默窗内，ASR 可能把残留尾音识别成文字，整段丢弃
+    if (this.isPlaybackEcho(text)) {
+      this.streamPartial = '';
+      this.setAsrState('failed'); // 判为播报回声，等同识别无效
+      this.recognizing = false;
+      this.emit('asrFinal', '');
+      this.setPhase('listening');
+      this.ensureStreamingAsr();
+      this.scheduleIdleExit();
+      return;
+    }
     this.streamPartial = '';
-    this.emit('asrFinal', text);
-    this.setPhase('thinking'); // ASR 完成 → 进入思考
+    if (this.currentIsBargeIn) this.bargeInDebug = { ...this.bargeInDebug, text, wake: false };
+    // 识别完成 → 入队（带上触发时判定的插话标记）；监督者决定出栈/排队
+    this.enqueueUtterance(text, this.currentIsBargeIn);
+    this.currentIsBargeIn = false;
+    return;
+  }
+
+  /** 出队后的正流程：LLM 生成 → TTS 播报。新流程与插话出队共用。 */
+  private async processText(text: string): Promise<void> {
+    const { aiHandler, llm } = this.components;
+    const retries = config.retryTimes ?? 2;
+    const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
+    this.setPhase('thinking');
 
     this.history.push({ role: 'user', content: text });
     this.abortController = new AbortController();
@@ -544,10 +845,11 @@ export class VoiceSession {
     const onToken = (token: string) => {
       if (gen !== this.generation || this.phase === 'idle') return; // 结果已出/超时：丢弃迟到回调
       buffer += token;
+      if (this.phase === 'thinking') this.setPhase('answering'); // 首次吐字 → answering 阶段
       this.emit('llmDelta', token);
       if (!this.config.splitSentences || this._sentenceFromHandler) return;
       const { ready, remaining } = splitIntoSentences(buffer);
-      for (const sentence of ready) void tts.enqueue(sentence);
+      for (const sentence of ready) this.speak(sentence);
       buffer = remaining;
     };
 
@@ -588,16 +890,16 @@ export class VoiceSession {
         // LLM 超时/失败/返回空统一提示：同一句安抚文案（语音 + 界面红字）
         this.emit('error', undefined, { error: new Error(t('soothe.llm')), phase: 'llm' });
         // 出错语音提示可关（默认开）：UI 红字错误始终显示，这里只控 TTS 播报
-        if (getLlmConfig().errorPromptEnabled) this.prompt('soothe.llm', undefined, 'llm.failed');
+        if (getLlmConfig().errorPromptEnabled) this.playPrompt('soothe.llm', undefined, 'llm.failed');
         this.endRoundOnError();
         return;
       }
 
       if (!this._sentenceFromHandler) {
-        if (buffer.trim()) void tts.enqueue(buffer);
+        if (buffer.trim()) this.speak(buffer);
         if (reply && reply !== text) {
           this.emit('llmDelta', reply);
-          void tts.enqueue(reply);
+          this.speak(reply);
         }
       }
       this.currentReply = reply; // 记住本轮播报文本，用于过滤播报声被识别成插话
@@ -606,14 +908,13 @@ export class VoiceSession {
 
       // ── TTS 播报：保持 playAndRecord（麦克风始终开，KWS 可检测「你好小熊」打断）──
       // 播报声不被识别由 TTS 回调的 ducking 门控保证，不依赖 AEC。
-      const aecOn = isAecEnabled();
       try {
         await configureAudioSession({ category: 'playAndRecord', activate: true });
       } catch { /* ignore */ }
-      this.setPhase('speaking');
+      this.setPhase('answering');
       this.cancelIdleTimers(); // 播报期间不安排「还在吗/退下」
-      // AEC 开启才启用插话模式：VAD 提高阈值、多帧确认，过滤 TTS 残留回声
-      if (aecOn) this.components.vad.setBargeInMode?.(true);
+      // 插话开关开启才启用插话模式：VAD 提高阈值、多帧确认，过滤 TTS 残留回声
+      if (isBargeInEnabled()) this.components.vad.setBargeInMode?.(true);
       // 播报开始（已出声）→ 停止「让我想想」慢提示，避免边播边提示。
       // LLM 生成 + TTS 合成等待期仍算思考、时间累加，直到这里才停。
       this.stopThinkingSlow();
@@ -636,6 +937,7 @@ export class VoiceSession {
     } finally {
       // 统一思考慢提示不在此时停：播报阶段仍属「思考中」，时间继续累加，直到 notifySpeechDone
       this.abortController = null;
+      this.recognizing = false; // 识别流程结束（回答流程由 answeringActive 接管或已结束）
     }
   }
 
@@ -659,7 +961,7 @@ export class VoiceSession {
       // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
       onSentence: (sentence: string) => {
         this._sentenceFromHandler = true;
-        void this.components.tts.enqueue(sentence);
+        this.speak(sentence);
       },
     };
     this._sentenceFromHandler = false;
@@ -682,32 +984,55 @@ export class VoiceSession {
     if (this.ttsWatchdog) clearTimeout(this.ttsWatchdog);
     const ttsTimeoutMs = config.ttsTimeoutMs ?? 20000;
     this.ttsWatchdog = setTimeout(() => {
-      if (this.phase === 'speaking') {
-        this.emit('error', undefined, { error: new Error(t('error.ttsTimeout')), phase: 'tts' });
+      if (this.phase === 'answering') {
+        // 超时只做兜底清理，不再报 tts error：合成慢/网络抖动会导致误报「播报失败」，
+        // 而实际音频稍后仍能播出来，反而造成「失败→已完成」的状态翻转。
+        void this.components.tts.stop();
         this.notifySpeechDone(false);
       }
     }, ttsTimeoutMs);
   }
 
   notifySpeechDone(emitEnd = true): void {
+    this.answeringActive = false; // 回答流程结束，之后才允许「还在吗/退下」
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
-    this.currentReply = ''; // 播报结束，清除回声比对基准
-    this.setDucking(false); // 整个播报结束才解除门控：句子间隔 >400ms 时也不会漏识别播报声
+    // 播报结束时尾音仍在空气中：延长静默窗 + 延迟清除比对基准，避免把自己的声音识别成用户指令
+    this.setDucking(true, ECHO_GUARD_MS);
+    if (this.echoClearTimer) clearTimeout(this.echoClearTimer);
+    this.echoClearTimer = setTimeout(() => { this.currentReply = ''; this.echoClearTimer = null; }, ECHO_GUARD_MS);
     this.stopThinkingSlow(); // 播报真正结束，停止累加的「思考中」慢提示
     this.components.vad.setBargeInMode?.(false); // 退出插话模式，恢复常规 VAD 灵敏度
     this.paused = false;
     void releaseAudioSession();
     // 播报超时跳过时不清定稿队列，保留「我说」内容；正常播完才出队
     if (emitEnd) this.emit('ttsEnd');
+    // 播报结束 → 回答流程完成，统一由 completeAnswer 监督出栈/回听态
+    this.completeAnswer();
+  }
+
+  /**
+   * 回答流程完成（播报成功/失败/LLM 异常都收口到这里）：
+   * 唯一监督出栈的地方——有排队的插话则出栈升级为正流程，否则回听态。
+   */
+  private completeAnswer(): void {
+    this.answeringActive = false;
+    if (this.answerGuardTimer) { clearTimeout(this.answerGuardTimer); this.answerGuardTimer = null; }
     if (this.disposed) return;
-    // 回听态并重建流式 ASR：唤醒后可持续多轮对话，不必每次重新喊唤醒词。
-    // 再次点击头像仍可 interrupt() 退回 idle。
-    try { void configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
-    this.setPhase('listening');
-    this.ensureStreamingAsr();
-    this.emit('listening');
-    // 播报结束回到听态后，若用户不再理会，同样安排「还在吗」→「退下」
-    this.scheduleIdleExit();
+    // 进入短暂但可观察的完成态（answerDone 用 ttsStatus done/failed 表达成功/失败）
+    this.setPhase('done');
+    this.emit('answerDone');
+    // 完成后才出栈/回听态；留一点时间让完成态可见
+    const gen = this.generation;
+    setTimeout(() => {
+      if (this.disposed || gen !== this.generation) return; // 期间被新流程打断则放弃
+      if (this.drainIfIdle(true)) return; // 完成态到点：强制出栈 → 新流程接管，不回听态
+      try { void configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
+      this.setAsrState('collecting'); // 播报完回听态：不是「识别中」，是「采集中」
+      this.setPhase('listening');
+      this.ensureStreamingAsr();
+      this.emit('listening');
+      this.scheduleIdleExit();
+    }, 400);
   }
 
   async stop(): Promise<void> {

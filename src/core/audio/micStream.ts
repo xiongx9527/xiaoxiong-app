@@ -1,49 +1,33 @@
 /**
- * 麦克风实时 PCM 采集。
+ * 麦克风实时 PCM 采集（legacy AudioQueue）。
  *
- * iOS 用 AecMic（AVAudioEngine + voice processing，系统级 AEC），
- * 从源头把扬声器播报声从麦克风信号里抵消——避免播报声被识别成指令。
+ * 不使用 AEC：实测 AEC（voice processing）会把播放音量压到极小，且播报期打断并未真正
+ * 实现。现在改为纯采集，播报音量正常；插话/打断靠播报间隙的 VAD 检测。
  * 输出 16kHz / 16bit / mono PCM，喂给 KWS/VAD。
  */
-import { Platform } from 'react-native';
-import AecMic from 'aec-mic';
 import MicStream from 'react-native-microphone-stream';
 
 let started = false;
 let chunkCount = 0;
 let lastPcmLen = 0;
-export function getMicStats(): { chunks: number; lastLen: number; started: boolean } {
-  return { chunks: chunkCount, lastLen: lastPcmLen, started };
+let lastRms = 0;
+export function getMicStats(): { chunks: number; lastLen: number; started: boolean; rms: number } {
+  return { chunks: chunkCount, lastLen: lastPcmLen, started, rms: lastRms };
+}
+/** 计算一帧 PCM 的 RMS 电平（诊断采集是否有声） */
+function frameRms(pcm: Int16Array): number {
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+  return Math.round(Math.sqrt(sum / Math.max(1, pcm.length)));
 }
 
-let aecListener: { remove: () => void } | null = null;
+/** 保留导出以兼容调用方（playerSetup 用它决定是否切换播放会话）；永远 false = 不碰 AEC */
+export function isAecActive(): boolean { return false; }
+
 let legacyListener: { remove: () => void } | null = null;
 
-/** base64 → Int16Array（小端） */
-function base64ToPcm(b64: string): Int16Array {
-  const atobFn = (globalThis as { atob?: (s: string) => string }).atob;
-  const binary = atobFn ? atobFn(b64) : '';
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) bytes[i] = binary.charCodeAt(i);
-  return new Int16Array(bytes.buffer);
-}
-
-export async function startMic(onPcm: (pcm: Int16Array) => void, useAec = false): Promise<boolean> {
+export async function startMic(onPcm: (pcm: Int16Array) => void, _useAec = false): Promise<boolean> {
   try {
-    // iOS + AEC 可用：用 AVAudioEngine voice-processing 麦克风
-    if (Platform.OS === 'ios' && useAec) {
-      aecListener?.remove();
-      aecListener = AecMic.addListener('onPcm', (e: { pcm?: string }) => {
-        if (!e.pcm) return;
-        const pcm = base64ToPcm(e.pcm);
-        if (pcm.length) { chunkCount++; lastPcmLen = pcm.length; onPcm(pcm); }
-      });
-      await AecMic.start(1600); // 100ms @16k
-      started = true;
-      return true;
-    }
-    // 回退：react-native-microphone-stream（AudioQueue，无 AEC）
     MicStream.init({
       bufferSize: 1600,
       sampleRate: 16000,
@@ -57,7 +41,7 @@ export async function startMic(onPcm: (pcm: Int16Array) => void, useAec = false)
       else if (data instanceof Uint8Array) pcm = new Int16Array(data.buffer);
       else if (Array.isArray(data)) pcm = Int16Array.from(data as number[]);
       else return;
-      if (pcm.length) { chunkCount++; lastPcmLen = pcm.length; onPcm(pcm); }
+      if (pcm.length) { chunkCount++; lastPcmLen = pcm.length; lastRms = frameRms(pcm); onPcm(pcm); }
     });
     MicStream.start();
     started = true;
@@ -69,11 +53,8 @@ export async function startMic(onPcm: (pcm: Int16Array) => void, useAec = false)
 
 export function stopMic(): void {
   if (!started) return;
-  try { AecMic.stop(); } catch { /* ignore */ }
   try { MicStream.stop(); } catch { /* ignore */ }
-  aecListener?.remove();
   legacyListener?.remove();
-  aecListener = null;
   legacyListener = null;
   started = false;
 }

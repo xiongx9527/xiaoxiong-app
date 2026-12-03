@@ -30,7 +30,7 @@ async function playSource(source: string | number): Promise<void> {
     try { player.remove(); } catch { /* ignore */ }
     player = null;
   }
-  // iOS 16：setCategory 必须带 mixWithOthers，否则报 OSStatus 2003329396 (Failed to set category)
+  // 播放前切 playback 会话，音量正常。
   await setAudioModeAsync({
     playsInSilentMode: true,
     allowsRecording: false,
@@ -65,7 +65,7 @@ async function playSource(source: string | number): Promise<void> {
 /** 系统 TTS（OS 自带，不依赖网络/API） */
 async function systemSpeak(text: string): Promise<void> {
   const lang = getLocale().startsWith('en') ? 'en-US' : 'zh-CN';
-  // 播报前切回 playback 会话：唤醒后是 playAndRecord，系统 TTS 会被静默拦截
+  // 系统 TTS 播报前切 playback 会话。
   try {
     await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, interruptionMode: 'mixWithOthers' });
   } catch { /* ignore */ }

@@ -1,11 +1,15 @@
 /** 对话卡片区：对应现有首页 .cards 的「你 / 思考中 / 助手」三张卡片。 */
 
 import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { t } from '../core/i18n';
 import { useTheme } from './theme';
 
 interface Props {
+  /** 排队中的插话内容（点击「排队 N」展开） */
+  pendingList?: string[];
+  queueExpanded?: boolean;
+  onToggleQueue?: () => void;
   transcript: string;
   thinking: string;
   thinkingDone: boolean;
@@ -29,16 +33,27 @@ function ttsStatusText(status?: string): string {
   }
 }
 
-export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error, queued = 0, ttsStatus = '' }: Props) {
+export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone, error, queued = 0, ttsStatus = '', pendingList = [], queueExpanded = false, onToggleQueue }: Props) {
   const { tokens: c } = useTheme();
   return (
     <View style={styles.cards}>
       <View style={[styles.card, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
         <View style={styles.head}>
           <Text style={[styles.label, { color: c.textDim }]}>{t('card.you')}</Text>
-          {queued > 1 ? <Text style={[styles.badge, { color: c.accent }]}>{t('card.queued', { n: String(queued - 1) })}</Text> : null}
+          {queued > 0 ? (
+            <TouchableOpacity onPress={onToggleQueue} hitSlop={{ top: 6, bottom: 6, left: 6, right: 0 }}>
+              <Text style={[styles.badge, { color: c.accent }]}>{t('card.queued', { n: String(queued) })} {queueExpanded ? '▴' : '▾'}</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
         <Text style={[styles.text, { color: c.text }]}>{transcript || t('card.youPlaceholder')}</Text>
+        {queueExpanded && pendingList.length > 0 ? (
+          <View style={{ marginTop: 6, gap: 3 }}>
+            {pendingList.map((p, i) => (
+              <Text key={i} style={{ color: c.textMuted, fontSize: 10 }}>{i + 1}. {p}</Text>
+            ))}
+          </View>
+        ) : null}
       </View>
 
       {/* 对齐 app-product：思考中、未完成、且回复未出时才显示；回复一出即隐藏 */}
@@ -46,7 +61,7 @@ export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone
         <View style={[styles.card, { backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
           <View style={styles.head}>
             <Text style={[styles.label, { color: c.textDim }]}>{t('card.thinking')}</Text>
-            <Text style={[styles.badge, { color: thinkingDone ? c.speaking : c.accent2 }]}>
+            <Text style={[styles.badge, { color: c.accent }]}>
               {thinkingDone ? t('card.done') : t('card.generating')}
             </Text>
           </View>
@@ -60,13 +75,9 @@ export function ChatCards({ transcript, thinking, thinkingDone, reply, replyDone
             <Text style={[styles.label, { color: c.textDim }]}>{t('card.assistant')}</Text>
             {/* 右上角：播报状态（准备播报/正在播报/播报完成/播报失败）；无播报状态时显示生成状态 */}
             {ttsStatus ? (
-              <Text style={[styles.badge, {
-                color: ttsStatus === 'failed' ? c.error
-                  : ttsStatus === 'done' ? c.speaking
-                  : ttsStatus === 'speaking' ? c.accent : c.accent2,
-              }]}>{ttsStatusText(ttsStatus)}</Text>
+              <Text style={[styles.badge, { color: c.accent }]}>{ttsStatusText(ttsStatus)}</Text>
             ) : (
-              <Text style={[styles.badge, { color: replyDone ? c.speaking : c.accent2 }]}>
+              <Text style={[styles.badge, { color: c.accent }]}>
                 {replyDone ? t('card.done') : t('card.generating')}
               </Text>
             )}

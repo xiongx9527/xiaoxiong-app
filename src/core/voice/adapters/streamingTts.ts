@@ -9,9 +9,10 @@
  *   S→C 二进制音频帧（首帧带 WAV 头、后续裸 PCM；攒起来即完整 WAV）
  *   S→C task-finished
  *
- * 攒齐所有帧 → 拼成完整 WAV → 写临时文件 → 交给原生播放器。
- * 相比 HTTP 整段下载，首帧到达更早（服务端流式上游可边合成边推）。
+ * 攒齐所有帧 → 按实际 PCM 长度重写 WAV 头（首帧头的 length 字段无效）→ 写文件 → 播放器。
+ * 服务端约定推完帧后发 task-finished；帧空闲 5s 仅作兜底。
  * 失败时回退到 HTTP ApiTts（由调用方处理）。
+ * 详见 docs/server-protocol-issues.md。
  */
 import { Paths, File } from 'expo-file-system';
 import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
@@ -35,6 +36,11 @@ function bytesToBase64(buf: ArrayBuffer): string {
   return out;
 }
 
+/** TTS WS 连接状态（每次合成新建连接，播完即关；调试显示用） */
+export type TtsConnState = 'idle' | 'connecting' | 'synthesizing' | 'ready' | 'failed';
+let ttsConnState: TtsConnState = 'idle';
+export function getTtsConnState(): TtsConnState { return ttsConnState; }
+
 export interface StreamingTtsOptions {
   api: ApiEndpointConfig;
   voice?: string;
@@ -51,6 +57,7 @@ export async function synthesizeStreamingTts(
   const key = api.apiKey ? `?api_key=${encodeURIComponent(api.apiKey)}` : '';
   const url = `${base}/ws/inference${key}`;
 
+  ttsConnState = 'connecting';
   return new Promise<string>((resolve, reject) => {
     const ws = new WebSocket(url);
     (ws as unknown as { binaryType: string }).binaryType = 'arraybuffer';
@@ -59,16 +66,62 @@ export async function synthesizeStreamingTts(
     let settled = false;
     let firstFrame = false;
 
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+    /** 攒齐音频帧 → 按实际长度重写 WAV 头 → 写文件 → resolve */
+    const finishWithAudio = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      try { ws.close(); } catch {}
+      const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+      if (total < 44) { ttsConnState = 'failed'; reject(new Error('流式 TTS 无音频数据（空帧/仅头）')); return; }
+      const merged = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) { merged.set(new Uint8Array(c), off); off += c.byteLength; }
+
+      // 服务端首帧的 WAV 头只按第一片段大小写（data size 偏小），直接拼会导致播放器只读前面一小段。
+      // 按实际 PCM 长度重写 44 字节头。
+      const dv = new DataView(merged.buffer);
+      const hasHeader = merged.length >= 44 && String.fromCharCode(...merged.slice(0, 4)) === 'RIFF';
+      const sampleRate = hasHeader ? dv.getUint32(24, true) : 24000;
+      const channels = hasHeader ? dv.getUint16(22, true) : 1;
+      const bits = hasHeader ? dv.getUint16(34, true) : 16;
+      const pcm = hasHeader ? merged.slice(44) : merged;
+      if (pcm.length < 256) { ttsConnState = 'failed'; reject(new Error('流式 TTS 无有效 PCM 数据')); return; } // 空帧/仅头不算成功
+      const wav = new Uint8Array(44 + pcm.length);
+      const wv = new DataView(wav.buffer);
+      const ascii = (s: string, at: number) => { for (let i = 0; i < s.length; i++) wv.setUint8(at + i, s.charCodeAt(i)); };
+      ascii('RIFF', 0); wv.setUint32(4, 36 + pcm.length, true); ascii('WAVE', 8);
+      ascii('fmt ', 12); wv.setUint32(16, 16, true); wv.setUint16(20, 1, true);
+      wv.setUint16(22, channels, true); wv.setUint32(24, sampleRate, true);
+      wv.setUint32(28, sampleRate * channels * (bits / 8), true);
+      wv.setUint16(32, channels * (bits / 8), true); wv.setUint16(34, bits, true);
+      ascii('data', 36); wv.setUint32(40, pcm.length, true);
+      wav.set(pcm, 44);
+
+      const f = new File(Paths.cache, `tts-stream-${Date.now()}.wav`);
+      void writeAsStringAsync(f.uri, bytesToBase64(wav.buffer), { encoding: EncodingType.Base64 })
+        .then(() => { ttsConnState = 'ready'; resolve(f.uri); })
+        .catch((e) => { ttsConnState = 'failed'; reject(e); });
+    };
+
     const timer = setTimeout(() => {
-      if (!settled) { settled = true; try { ws.close(); } catch {} reject(new Error('流式 TTS 超时')); }
+      if (!settled) {
+        // 超时兜底：服务端不发 task-finished，但已有音频帧就当完成，别丢掉音频
+        if (chunks.length) finishWithAudio();
+        else { settled = true; ttsConnState = 'failed'; try { ws.close(); } catch {} reject(new Error('流式 TTS 超时')); }
+      }
     }, TTS_TIMEOUT_MS);
     const openTimer = setTimeout(() => {
       if (!started && !settled) { settled = true; clearTimeout(timer); try { ws.close(); } catch {} reject(new Error('流式 TTS 建连超时')); }
     }, OPEN_TIMEOUT_MS);
 
+    const taskId = `tts-${Date.now()}`;
     ws.onopen = () => {
       ws.send(JSON.stringify({
-        header: { action: 'run-task', task_id: `tts-${Date.now()}` },
+        header: { action: 'run-task', task_id: taskId },
         payload: {
           task: 'tts',
           // model/provider 不传，沿用服务端全局 TTS_PROVIDER
@@ -85,43 +138,37 @@ export async function synthesizeStreamingTts(
         const action = msg.header?.action;
         if (action === 'task-started') {
           started = true;
+          ttsConnState = 'synthesizing';
           clearTimeout(openTimer);
           ws.send(JSON.stringify({
-            header: { action: 'continue-task', task_id: 'tts' },
+            header: { action: 'continue-task', task_id: taskId },
             payload: { input: { text } },
           }));
           ws.send(JSON.stringify({ header: { action: 'finish-task' }, payload: {} }));
         } else if (action === 'task-failed') {
+          ttsConnState = 'failed';
           if (!settled) {
             settled = true; clearTimeout(timer); clearTimeout(openTimer);
             try { ws.close(); } catch {}
             reject(new Error(msg.header?.error_message || msg.header?.error_code || '流式 TTS 失败'));
           }
         } else if (action === 'task-finished') {
-          if (!settled) {
-            settled = true; clearTimeout(timer);
-            try { ws.close(); } catch {}
-            // 攒齐所有帧 → 拼成完整 WAV
-            const total = chunks.reduce((n, c) => n + c.byteLength, 0);
-            const merged = new Uint8Array(total);
-            let off = 0;
-            for (const c of chunks) { merged.set(new Uint8Array(c), off); off += c.byteLength; }
-            if (!total) { reject(new Error('流式 TTS 无音频数据')); return; }
-            const f = new File(Paths.cache, `tts-stream-${Date.now()}.wav`);
-            void writeAsStringAsync(f.uri, bytesToBase64(merged.buffer), { encoding: EncodingType.Base64 })
-              .then(() => resolve(f.uri))
-              .catch(reject);
-          }
+          ttsConnState = 'ready';
+          finishWithAudio();
         }
       } else {
         // 二进制音频帧
         const buf = data as ArrayBuffer;
         chunks.push(buf.slice(0));
         if (!firstFrame) { firstFrame = true; onStart?.(); }
+        // 文档约定服务端推完帧后一定发 task-finished；帧空闲 5s 仅作兜底（防服务端偶发不发）
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => finishWithAudio(), 5000);
       }
     };
 
     ws.onerror = () => {
+      ttsConnState = 'failed';
       if (!settled) { settled = true; clearTimeout(timer); clearTimeout(openTimer); reject(new Error('流式 TTS 连接错误')); }
     };
   });

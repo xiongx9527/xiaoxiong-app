@@ -30,6 +30,8 @@ const RECONNECT_BASE_MS = 400; // 退避基数：400 / 800ms
 export class StreamingAsr {
   private ws: WebSocket | null = null;
   private started = false;
+  /** WS 是否已就绪（收到 task-started），用于 UI 显示「连接中/采集中」 */
+  isReady(): boolean { return this.started; }
   private finished = false;
   private accumulated = '';
   /** 第一帧带 WAV 头，后续帧裸 PCM；与调用方无关，内部保证只加一次 */
@@ -214,9 +216,10 @@ export class StreamingAsr {
     resolve?.(this.accumulated);
   }
 
-  /** 一次性识别一段 PCM（插话用；内部自建连接，不与主连接互相干扰） */
-  async transcribeSegment(pcm: Int16Array): Promise<string> {
-    await this.open({ onPartial: () => undefined, onError: () => undefined });
+  /** 一次性识别一段 PCM（插话用；内部自建连接，不与主连接互相干扰）
+   *  onPartial 可选：识别过程中实时回传滚动文本，让插话「正在听」阶段就能显示文字 */
+  async transcribeSegment(pcm: Int16Array, onPartial?: (text: string) => void): Promise<string> {
+    await this.open({ onPartial: (text, isFinal) => { if (!isFinal) onPartial?.(text); }, onError: () => undefined });
     this.feed(pcm);
     const text = await this.finish();
     this.close();
