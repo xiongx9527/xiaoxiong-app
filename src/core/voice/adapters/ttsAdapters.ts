@@ -113,7 +113,7 @@ export class ApiTts implements ITts {
     return f.uri;
   }
 
-  /** 合成单段（统一走 WS）：WS 连上但合成失败才 HTTP 兜底；连接建不起来直接失败（不兜底） */
+  /** 合成单段：统一走 WS（后端已做上游 WS 连接池复用，首帧 510ms→280ms），HTTP 仅兜底。 */
   private async synthesize(text: string): Promise<string> {
     try {
       // onStart 不在这里开 ducking：并行合成时首帧到达顺序 ≠ 串行播放顺序，

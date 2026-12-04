@@ -44,12 +44,11 @@ export function resolveModelPath(kind: ModelKind, name?: string): string {
   return name ? `${base}/${name}` : base;
 }
 
-/** 按句切分：标点 或 字数上限 触发，取先到者。播放仍由 TTS 队列严格按序串行。 */
-const TTS_MAX_CHARS = 10; // 字数上限：没标点也按这个长度切，避免首播等太久
+/** 按句切分：只按标点切（首段5字由 session 层单独切，之后无字数限制）。播放严格按序串行。 */
 // 小数点占位符：保护 3.14 这类数字，避免把 "." 当句号切开（TTS 会读错）
 const DOT = '\u0001';
 
-/** 按句切分：标点或字数触发。处理英文标点、小数点、英文缩写、URL。 */
+/** 按句切分：只按标点。处理英文标点、小数点、英文缩写、URL。 */
 export function splitIntoSentences(buffer: string): {
   ready: string[];
   remaining: string;
@@ -73,13 +72,7 @@ export function splitIntoSentences(buffer: string): {
     if (sentence) ready.push(sentence.replace(new RegExp(DOT, 'g'), '.'));
     last = m.index + m[0].length;
   }
-  let remaining = protectedText.slice(last);
-  // 3) 字数兜底：剩余超过上限、还没遇到标点，按字数切一段送出（尽早播报）
-  while ([...remaining].length > TTS_MAX_CHARS) {
-    const chars = [...remaining];
-    const chunk = chars.slice(0, TTS_MAX_CHARS).join('').replace(new RegExp(DOT, 'g'), '.');
-    ready.push(chunk);
-    remaining = chars.slice(TTS_MAX_CHARS).join('');
-  }
+  const remaining = protectedText.slice(last);
+  // 不再按字数切：首段5字已由 session 切出，之后完全按句子（标点）来
   return { ready, remaining: remaining.replace(new RegExp(DOT, 'g'), '.') };
 }

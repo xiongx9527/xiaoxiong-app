@@ -61,7 +61,11 @@ export class VoiceSession {
   private bargeInDebug = { count: 0, text: '', wake: false, ts: 0 };
   getBargeInDebug(): typeof this.bargeInDebug { return { ...this.bargeInDebug }; }
   private streamPartial = '';   // 当前流式识别草稿
+  private ttsFirstSegmentDone = false; // 本轮首段是否已切出（首段固定5字，只切一次）
+  private static readonly TTS_FIRST_CHARS = 5;
   private static readonly CHAR_LIMIT = 20; // 字数兜底：累计这么多字且是完整句（句末标点结尾）才定稿
+  private asrSilenceTimer: ReturnType<typeof setTimeout> | null = null; // ASR 静默定稿兜底（不依赖 VAD）
+  private static readonly ASR_SILENCE_MS = 1500; // 距最后一条 partial 这么久没新结果 → 说完了
   private currentReply = '';    // 当前播报文本：用于过滤「播报声被识别成插话」的回声
   private echoClearTimer: ReturnType<typeof setTimeout> | null = null; // 延迟清除比对基准，覆盖播报结束后的尾音
   private lastAsrErrorPromptAt = 0; // ASR 错误语音提示节流（避免重连刷屏时反复播）
@@ -153,6 +157,7 @@ export class VoiceSession {
   /** ASR/LLM 报错时结束本轮：也走 done 终态（思考/播报失败都是流程完成），统一收口 */
   private endRoundOnError(): void {
     this.stopThinkingSlow();
+    if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.streamPartial = '';
     this.emit('ttsEnd');
     // 思考失败也算整个流程完成 → done，之后由 completeAnswer 出栈/回听态
@@ -355,6 +360,16 @@ export class VoiceSession {
         // 收到服务端消息 = 服务可用，清掉任何残留的 DOWN 标记
         this.asrServiceDown = false;
         this.streamPartial = text;
+        // ASR 静默定稿兜底：服务端 partial 停了这么久 = 用户说完了。不依赖 VAD 状态，
+        // 避开 VAD voiced 死锁（voiceFrames 被静音清零导致永不提交、不给 LLM）。
+        if (!isFinal && text) {
+          if (this.asrSilenceTimer) clearTimeout(this.asrSilenceTimer);
+          this.asrSilenceTimer = setTimeout(() => {
+            this.asrSilenceTimer = null;
+            if (this.disposed || this.phase !== 'listening') return;
+            void this.finalizeByCharLimit(); // 拿 streamPartial 完整文本送 LLM
+          }, VoiceSession.ASR_SILENCE_MS);
+        }
         // isFinal 由 handleUtterance 统一 emit asrFinal 并入队，避免重复入队
         // 回声 partial 直接丢弃（与最近播报高度相似），否则草稿区会一直挂着播报文字
         if (!isFinal && !this.isPlaybackEcho(text)) {
@@ -417,6 +432,8 @@ export class VoiceSession {
     try { await configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
     this.components.asr.reset();
     startFeedRecord(); // 诊断：开始记录本轮喂给 ASR 的音频
+    // 新一轮开始：取消上一轮残留的 ASR 静默兜底，避免旧定时把新草稿误定稿
+    if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.streamPartial = '';
     // 唤醒时刻强制重建 ASR 连接：丢弃唤醒词期间已缓冲的音频，
     // 否则「你好小熊」会被 ASR 识别后送进 LLM。
@@ -508,6 +525,8 @@ export class VoiceSession {
     this.cancelAsrReconnect();
     this.streamingAsr?.close();
     this.streamingAsr = null;
+    // 打断即作废：取消未定稿的 ASR 静默兜底，避免打断后冒出旧 LLM 调用
+    if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.streamPartial = '';
     if (this.echoClearTimer) { clearTimeout(this.echoClearTimer); this.echoClearTimer = null; }
     this.currentReply = '';
@@ -694,6 +713,8 @@ export class VoiceSession {
   /** 字数兜底定稿：>20字且已是完整句（触发处已校验），直接把完整文本送 LLM。
    *  说完话的静音定稿走 handleUtterance；这里只处理「一直说不停口但已是完整句」的情况。 */
   private async finalizeByCharLimit(): Promise<void> {
+    // 定稿：取消 ASR 静默定时器，防止同一句二次定稿
+    if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     const gen = ++this.generation; // 作废后续 VAD 提交，避免同一句二次定稿
     let text = this.streamPartial.trim();
     this.streamPartial = '';
@@ -790,6 +811,8 @@ export class VoiceSession {
       return;
     }
     this.streamPartial = '';
+    // VAD 静音路径定稿：清掉 ASR 静默兜底定时器，防止稍后二次定稿
+    if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.emit('asrFinal', text); // 显示识别到的文字
     // 最后一次采集静音达到上限 → 定稿：关掉本轮 WS，进 LLM，重建 WS 准备下一轮
     this.streamingAsr?.close();
@@ -813,15 +836,28 @@ export class VoiceSession {
     const signal = this.abortController.signal;
 
     let buffer = '';
+    this.ttsFirstSegmentDone = false; // 新一轮：重置首段标记
     const onToken = (token: string) => {
       if (gen !== this.generation || this.phase === 'idle') return; // 结果已出/超时：丢弃迟到回调
       buffer += token;
       if (this.phase === 'thinking') this.setPhase('answering'); // 首次吐字 → answering 阶段
       this.emit('llmDelta', token);
       if (!this.config.splitSentences || this._sentenceFromHandler) return;
+      // 标点优先：有完整句（标点）就按标点切；没有且满5字才切首段让首播快。
       const { ready, remaining } = splitIntoSentences(buffer);
-      for (const sentence of ready) this.speak(sentence);
-      buffer = remaining;
+      if (ready.length > 0) {
+        // 标点切分成功（含不足5字的完整句，如「好的。」），整句播
+        for (const sentence of ready) this.speak(sentence);
+        buffer = remaining;
+        this.ttsFirstSegmentDone = true;
+      } else if (!this.ttsFirstSegmentDone && [...buffer].length >= VoiceSession.TTS_FIRST_CHARS) {
+        // 还没遇到标点、已满5字：切5字让首播快，剩余继续攒
+        const chars = [...buffer];
+        this.speak(chars.slice(0, VoiceSession.TTS_FIRST_CHARS).join(''));
+        buffer = chars.slice(VoiceSession.TTS_FIRST_CHARS).join('');
+        this.ttsFirstSegmentDone = true;
+      }
+      // 否则（无标点且<5字）：继续攒，不动 buffer
     };
 
     // 「让我想想」慢提示：完成识别 → 开始吐字（LLM 第一次 llmDelta 时停）
