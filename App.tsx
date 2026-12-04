@@ -117,6 +117,7 @@ function App() {
         `ASR seg:${ad?.segLen ?? 0} fed:${ad?.fed ?? 0} fin:${ad?.finishes ?? 0}`,
         `ws:[${ad?.ws ?? ''}]`,
         `raw:${raws}`,
+        `idle:stage${idle?.stage ?? 0} 还在吗${stillS}s 退下${exitS}s can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
         `AEC3:${getAec3Diag()}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）

@@ -107,7 +107,9 @@ export class SileroVad implements IVad {
 
     const chunkMs = (pcm.length / 16000) * 1000; // 本块时长
     if (isVoiced) {
-      this.silenceMs = 0;
+      // 只有确认说话（voiced）才清零静音计时；未确认的零星单帧噪音不清零，
+      // 否则 silenceMs 被反复重置、永远到不了 PAUSE_MS → segment 不提交、speechActive 卡住。
+      if (this.voiced) this.silenceMs = 0;
       this.voicedMs += chunkMs;
       this.voiceFrames++;
       // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
@@ -127,11 +129,15 @@ export class SileroVad implements IVad {
       // （要求 buffer.length>0）永不触发 → voiced 卡住、不给 LLM。
       if (this.voiced || isVoiced) {
         this.buffer.push(pcm);
-        // 不做「说话时长强制提交」：去掉了该设置，只按静音（PAUSE_MS/SUBMIT_MS）断句
+        // 兜底：确认说话后若持续说话/噪音抖动，静音窗口会被反复清零、永不 submit。
+        // 超过 3s 强制提交，保证 speechEnd 一定触发。
+        if (this.voiced && this.voicedMs >= 3000) this.submitSegment();
       }
-    } else if (this.buffer.length > 0) {
-      // 静音帧继续攒进 buffer，保持音频连续。
-      this.buffer.push(pcm);
+    } else {
+      // 静音帧：buffer 有内容就继续攒（保持音频连续）；buffer 空也要累加 silenceMs，
+      // 否则 speechStart 后 buffer 被清空 → silenceMs 卡住 → submitSegment/finalize 永不触发
+      // → speechActive 卡 true → idleExit「还在吗」永不计时。
+      if (this.buffer.length > 0) this.buffer.push(pcm);
       this.silenceMs += chunkMs;
       // 静音 < PAUSE_MS：短停顿，只攒不切。
       // PAUSE_MS ≤ 静音 < SUBMIT_MS：切断（暂存 buffer），期间又开口会接回合并。
@@ -153,7 +159,17 @@ export class SileroVad implements IVad {
   /** 切断：静音到 PAUSE_MS 时把 buffer 暂存，启动 mergeTimer；
    *  期间又开口 → 接回合并（见 isVoiced 分支）；到 SUBMIT_MS 没再开口 → 定稿整句。 */
   private submitSegment(): void {
-    if (this.buffer.length === 0) return;
+    // speechStart 已触发但 buffer 空（语音段被清空/从未攒到帧）：必须照样复位 voiced 并触发
+    // speechEnd，否则上层 speechActive 永久卡 true → idleExit「还在吗」永不计时、识别链路卡住。
+    if (this.buffer.length === 0 && this.pendingSegment.length === 0) {
+      if (this.voiced) {
+        this.voiced = false;
+        this.voiceFrames = 0;
+        this.silenceMs = 0;
+        this.endCb?.(new Int16Array(0)); // 空段：上层识别会判空并回听态
+      }
+      return;
+    }
     this.pendingSegment = this.pendingSegment.concat(this.buffer);
     this.buffer = [];
     this.voiced = false;

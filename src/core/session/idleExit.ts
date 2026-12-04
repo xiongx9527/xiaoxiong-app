@@ -22,6 +22,8 @@ export interface IdleDebug {
   toStillThereMs: number;
   toExitMs: number;
   canPrompt: boolean;
+  /** 阻塞计时的原因（诊断用）：speech/recognizing/answering/ducking/phase/disposed */
+  block: string;
 }
 
 export interface IdleCallbacks {
@@ -90,10 +92,12 @@ export class IdleExitMonitor {
     this.notify();
   }
 
-  /** 触发计时的充要条件：正在听 + 没在识别/说话/回答/播报门控 */
+  /** 触发计时的充要条件：正在听 + 没在说话/回答/播报门控。
+   *  不看 recognizing：它经常因 ASR 收到 partial 但没定稿而卡 true，导致「还在吗」永不计时；
+   *  speechActive（VAD 是否检测到人声）才是「用户在不在说话」的可靠信号。 */
   private canPrompt(): boolean {
     const s = this.cb.getState();
-    return s.phase === 'listening' && !s.speechActive && !s.recognizing
+    return s.phase === 'listening' && !s.speechActive
       && !s.answeringActive && !s.ducking && !s.disposed;
   }
 
@@ -109,6 +113,13 @@ export class IdleExitMonitor {
       toStill = 0;
       toExit = Math.max(0, exitMs - elapsed);
     }
-    return { stage: this.stage, toStillThereMs: toStill, toExitMs: toExit, canPrompt: this.canPrompt() };
+    const s = this.cb.getState();
+    let block = '';
+    if (s.phase !== 'listening') block = `phase:${s.phase}`;
+    else if (s.disposed) block = 'disposed';
+    else if (s.ducking) block = 'ducking';
+    else if (s.answeringActive) block = 'answering';
+    else if (s.speechActive) block = 'speechActive';
+    return { stage: this.stage, toStillThereMs: toStill, toExitMs: toExit, canPrompt: this.canPrompt(), block };
   }
 }

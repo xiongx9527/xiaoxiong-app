@@ -146,6 +146,9 @@ export class VoiceSession {
   private setAsrState(s: typeof this.asrState): void {
     if (this.asrState === s) return;
     if (s === 'recognizing') this.recognizingStartedAt = Date.now();
+    // asrState 与 recognizing 字段同步：离开识别中时必须清 recognizing，
+    // 否则 canPrompt() 里 !recognizing 永远 false → idleExit「还在吗」永不计时。
+    if (s !== 'recognizing') this.recognizing = false;
     this.asrState = s;
     this.emit('asrStateChange', s);
   }
@@ -183,7 +186,7 @@ export class VoiceSession {
   private readonly idleMonitor: IdleExitMonitor;
 
   /** 调试：距「还在吗」/「退下」还剩多少毫秒 */
-  getIdleDebug(): { stage: number; toStillThereMs: number; toExitMs: number; canPrompt: boolean } {
+  getIdleDebug(): { stage: number; toStillThereMs: number; toExitMs: number; canPrompt: boolean; block: string } {
     return this.idleMonitor.getDebug();
   }
   /** 每轮对话递增；超时/失败后旧请求迟到的回调（onToken/onSentence）据此丢弃 */
@@ -206,7 +209,10 @@ export class VoiceSession {
         answeringActive: this.answeringActive, ducking: this.ducking, disposed: this.disposed,
       }),
       getTiming: () => getWakeConfig(),
-      onStillThere: () => { this.setDucking(true, 1500); this.playPrompt('wake.stillThere'); },
+      // 不要在 playPrompt 之外再 setDucking(true,1500)：playPrompt→playPromptMp3 自己会
+      // setDucking(true,8000)+finally 解除。重复的 1500ms 定时器会在 MP3 播完前解除门控，
+      // 尾音被 VAD 检出 → idleExit cancel → stage 归零 → 15s 后又播一遍「还在吗」。
+      onStillThere: () => { this.playPrompt('wake.stillThere'); },
       onExit: () => { this.setDucking(true); this.playPrompt('wake.bye'); this.interrupt(); },
     });
     // TTS 真正出声时：停慢提示 + 门控 VAD/ASR（播报声不被识别）；播完结束 speaking 态
@@ -241,6 +247,9 @@ export class VoiceSession {
 
   private setPhase(p: Phase): void {
     this.phase = p;
+    // 兜底：进入听态时必须清掉识别中标记。否则某条识别提前返回路径漏清 recognizing，
+    // 会卡住 idleExit（blk:recognizing，"还在吗"永不计时）且后续识别状态错乱。
+    if (p === 'listening') this.recognizing = false;
     this.idleExitCheck(); // 状态变化即重算「还在吗」计时：非听态一律清零
   }
 
@@ -349,7 +358,15 @@ export class VoiceSession {
   private ensureStreamingAsr(): void {
     // 已有可用连接 = 服务正常，立即清 DOWN（避免旧错误残留导致误报服务不可用）
     if (this.streamingAsr?.isReady()) { this.asrServiceDown = false; return; }
-    if (this.streamingAsr) return; // 正在连接中
+    // 对象在但没 ready：区分两种情况——
+    // 1) 正在握手（isDead=false）：绝不重建，握手期间 feed() 把 PCM 缓存进 pending，连上后自动补发
+    //    （这正是「连不上先攒着、连上再给」，边采集边喂不改）。
+    // 2) 已断开（isDead=true）：关掉重建，否则音频喂进死连接被静默丢弃，识别不了。
+    if (this.streamingAsr) {
+      if (!this.streamingAsr.isDead()) return;
+      this.streamingAsr.close();
+      this.streamingAsr = null;
+    }
     if (!config.asr.api) return;
     this.asrServiceDown = false;
     this.cancelAsrReconnect();
@@ -362,7 +379,9 @@ export class VoiceSession {
         this.streamPartial = text;
         // ASR 静默定稿兜底：服务端 partial 停了这么久 = 用户说完了。不依赖 VAD 状态，
         // 避开 VAD voiced 死锁（voiceFrames 被静音清零导致永不提交、不给 LLM）。
-        if (!isFinal && text) {
+        // 只在 listening 阶段设：播报/思考期间的 partial（播报声被识别）不该设 timer，
+        // 否则 timer 在播报完成回 listening 后触发 → 误定稿 → llmStart 清掉正在播报的文字。
+        if (!isFinal && text && this.phase === 'listening') {
           if (this.asrSilenceTimer) clearTimeout(this.asrSilenceTimer);
           this.asrSilenceTimer = setTimeout(() => {
             this.asrSilenceTimer = null;
@@ -385,6 +404,13 @@ export class VoiceSession {
               text.length > VoiceSession.CHAR_LIMIT && /[。！？.!?][，,。！？.!?\s]*$/.test(text)) {
             void this.finalizeByCharLimit();
           }
+        }
+      },
+      onDisconnected: () => {
+        // 服务端空闲断开（非主动 finish）：立即重建连接，避免下次说话喂进死连接识别不了。
+        if (this.streamingAsr === sasr) {
+          this.streamingAsr = null;
+          if (!this.disposed) this.ensureStreamingAsr();
         }
       },
       onError: () => {
@@ -766,6 +792,16 @@ export class VoiceSession {
         text = (await this.streamingAsr.finish()).trim();
       }
       if (!text) text = this.streamPartial.trim();
+      // WS 没连上（握手失败/空闲断开）：finish 返回空，边采边喂的音频全丢了。
+      // 采集已完整拿到 audio，新建连接一次性识别这段完整音频——不丢这轮语音。
+      if (!text && audio.length > 0 && config.asr.api) {
+        // 先关掉旧连接（它的 pending 可能与重试音频重复），再用完整 audio 新建连接重识别
+        this.streamingAsr?.close();
+        this.streamingAsr = null;
+        const retryAsr = new StreamingAsr(config.asr.api);
+        text = (await retryAsr.transcribeSegment(audio)).trim(); // transcribeSegment 内部会 close
+        this.ensureStreamingAsr(); // 重建常驻连接，供下一轮使用
+      }
       this.asrDiag = { ...this.asrDiag, segLen: this.lastSegmentLen, ws: text.slice(0, 24) };
     } catch { text = this.streamPartial.trim(); }
     void finishFeedRecord(); // 诊断：把本轮喂给 ASR 的音频写成 WAV，路径显示到 debug 面板
@@ -1035,6 +1071,7 @@ export class VoiceSession {
       // 不要排队：完成态到点直接回听态，不出栈
       try { void configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
       this.setAsrState('collecting'); // 播报完回听态：不是「识别中」，是「采集中」
+      this.recognizing = false; // 保险：识别在途标记必须清，否则 canPrompt() 永远 false →「还在吗」不计时
       this.setPhase('listening');
       this.ensureStreamingAsr();
       this.emit('listening');

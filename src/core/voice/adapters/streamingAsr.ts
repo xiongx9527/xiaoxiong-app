@@ -20,6 +20,8 @@ type Callbacks = {
   /** isFinal=true 表示 task-finished，text 为整轮定稿 */
   onPartial: (text: string, isFinal: boolean) => void;
   onError?: (e: Error) => void;
+  /** 服务端空闲断开：上层据此重建连接（不影响本轮已定稿结果） */
+  onDisconnected?: () => void;
 };
 
 export function getStreamingAsrDiag(): string[] { return StreamingAsr.getDiagResults(); }
@@ -34,6 +36,10 @@ export class StreamingAsr {
   private started = false;
   /** WS 是否已就绪（收到 task-started），用于 UI 显示「连接中/采集中」 */
   isReady(): boolean { return this.started; }
+  /** 连接是否已死（ws 已关）：用来区分「正在握手」和「空闲断开」，握手中不重建、断线才重建 */
+  isDead(): boolean {
+    return !this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING;
+  }
   private finished = false;
   private accumulated = '';
   /** 第一帧带 WAV 头，后续帧裸 PCM；与调用方无关，内部保证只加一次 */
@@ -185,6 +191,13 @@ export class StreamingAsr {
           cb.onPartial(this.accumulated, true);
           this.settleFinish();
         }
+        // 关键：断线后 started 必须复位，否则 feed() 继续走 sendFrame 被静默丢弃（音频既没进
+        // pending 也没发），表现为「识别后等一段时间就识别不了」。复位后 feed 走 pending 缓冲，
+        // isReady() 也变 false，上层可据此重建连接。
+        const wasFinished = this.finished;
+        this.started = false;
+        // 非主动结束（空闲被服务端断开）才通知上层重建；finish() 后的正常关闭不用重建
+        if (!wasFinished) cb.onDisconnected?.();
         if (!settled) { settled = true; reject(new Error('ASR WS 关闭')); }
       };
     });
