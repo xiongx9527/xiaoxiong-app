@@ -10,10 +10,6 @@ interface Props {
   onPress: () => void;
   /** 识别中：显示声波跳动反馈 */
   recognizing?: boolean;
-  /** 识别子状态：collecting（采集中，声波）/ recognizing（ASR识别中，图标） */
-  asrSubState?: string;
-  /** 草稿区正在显示识别文字：有字就必须是识别中图标，跟文字同一帧变化 */
-  drafting?: boolean;
   /** 调试：上报当前实际渲染的 stage */
   onStage?: (s: string) => void;
   /** 正在回答（LLM 吐字） */
@@ -142,16 +138,17 @@ function RecognizingIcon({ color }: { color: string }) {
   );
 }
 
-export function VoiceOrb({ phase, onPress, asrSubState, drafting, answering, speakingNow, onStage }: Props) {
+export function VoiceOrb({ phase, onPress, answering, speakingNow, onStage }: Props) {
   const { tokens: c } = useTheme();
   const avatar = useOrbImage();
   const scale = useRef(new Animated.Value(1)).current;
   const rotate = useRef(new Animated.Value(0)).current;
 
-  // 阶段判定：识别文字 / asrSubState 单一数据源，文字和图标永远同源同帧
+  // 阶段判定：正在播报/回答时优先（不能被残留的识别中标志盖住），识别中只在听态生效。
   type Stage = 'idle' | 'done' | 'listening' | 'collecting' | 'recognizing' | 'thinking' | 'answering' | 'speaking';
-  const stage: Stage = (drafting || asrSubState === 'recognizing') ? 'recognizing'
-    : phase === 'preparing' ? 'recognizing' // 准备中也用识别中进度环
+  // 识别中阶段已去掉：听态（含识别文字累加中）统一显示采集中声波，播报/思考优先。
+  // recognizing 现在只用于准备阶段（模型加载进度环）。
+  const stage: Stage = phase === 'preparing' ? 'recognizing'
     : speakingNow ? 'speaking'
     : answering ? 'answering'
     : (phase === 'thinking' || phase === 'llmStart') ? 'thinking'

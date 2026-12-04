@@ -1,9 +1,9 @@
 /**
- * 麦克风实时 PCM 采集（legacy AudioQueue）。
+ * 麦克风实时 PCM 采集（legacy AudioQueue 纯采集）。
  *
- * 不使用 AEC：实测 AEC（voice processing）会把播放音量压到极小，且播报期打断并未真正
- * 实现。现在改为纯采集，播报音量正常；插话/打断靠播报间隙的 VAD 检测。
- * 输出 16kHz / 16bit / mono PCM，喂给 KWS/VAD。
+ * 不用 AEC：iOS 平台 voice processing 会压低播放音量；aec3 软件方案实测 no-lock
+ * （lock:12/erle:0.18）会把近端人声当回声压掉、识别严重丢字。故纯采集，
+ * 音量与识别优先，播报期打断放弃（靠播报间隙）。输出 16kHz / 16bit / mono PCM。
  */
 import MicStream from 'react-native-microphone-stream';
 
@@ -21,12 +21,17 @@ function frameRms(pcm: Int16Array): number {
   return Math.round(Math.sqrt(sum / Math.max(1, pcm.length)));
 }
 
-/** 保留导出以兼容调用方（playerSetup 用它决定是否切换播放会话）；永远 false = 不碰 AEC */
+/** 播放会话是否被 AEC 独占（playerSetup 用它决定是否切换会话）。aec3 用 default mode，不独占，恒 false。 */
 export function isAecActive(): boolean { return false; }
 
 let legacyListener: { remove: () => void } | null = null;
 
-export async function startMic(onPcm: (pcm: Int16Array) => void, _useAec = false): Promise<boolean> {
+function onFrame(pcm: Int16Array, onPcm: (pcm: Int16Array) => void): void {
+  if (pcm.length) { chunkCount++; lastPcmLen = pcm.length; lastRms = frameRms(pcm); onPcm(pcm); }
+}
+
+/** 启动 legacy 采集（aec3 不可用时的回退） */
+function startLegacy(onPcm: (pcm: Int16Array) => void): boolean {
   try {
     MicStream.init({
       bufferSize: 1600,
@@ -41,7 +46,7 @@ export async function startMic(onPcm: (pcm: Int16Array) => void, _useAec = false
       else if (data instanceof Uint8Array) pcm = new Int16Array(data.buffer);
       else if (Array.isArray(data)) pcm = Int16Array.from(data as number[]);
       else return;
-      if (pcm.length) { chunkCount++; lastPcmLen = pcm.length; lastRms = frameRms(pcm); onPcm(pcm); }
+      onFrame(pcm, onPcm);
     });
     MicStream.start();
     started = true;
@@ -49,6 +54,13 @@ export async function startMic(onPcm: (pcm: Int16Array) => void, _useAec = false
   } catch {
     return false;
   }
+}
+
+export async function startMic(onPcm: (pcm: Int16Array) => void, _useAec = false): Promise<boolean> {
+  // 不用 aec3：实测 no-lock（lock:12 / erle:0.18），会把近端人声当回声压掉 → 识别丢字。
+  // aec3 依赖平台 voice processing（会压低音量），与「音量正常」的底线冲突。
+  // 直接用 legacy 采集：音量正常、识别正常。
+  return startLegacy(onPcm);
 }
 
 export function stopMic(): void {

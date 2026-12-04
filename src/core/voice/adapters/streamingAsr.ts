@@ -22,8 +22,10 @@ type Callbacks = {
   onError?: (e: Error) => void;
 };
 
+export function getStreamingAsrDiag(): string[] { return StreamingAsr.getDiagResults(); }
+
 const OPEN_TIMEOUT_MS = 8000;
-const FINISH_TIMEOUT_MS = 3000;
+const FINISH_TIMEOUT_MS = 10000; // 服务端定稿是完整音频的第2次推理，长音频慢；3s 会超时丢半句
 const MAX_RECONNECT = 2;      // 建连失败最多重试 2 次（共 3 次尝试）
 const RECONNECT_BASE_MS = 400; // 退避基数：400 / 800ms
 
@@ -42,6 +44,13 @@ export class StreamingAsr {
   private finishTimer: ReturnType<typeof setTimeout> | null = null;
   private finalResolve: ((text: string) => void) | null = null;
   private disposed = false;
+  /** 诊断：最近几条 result-generated 原文，定位丢字 */
+  private static diagResults: string[] = [];
+  static getDiagResults(): string[] { return StreamingAsr.diagResults.slice(-6); }
+  private static logDiag(s: string): void {
+    StreamingAsr.diagResults.push(s);
+    if (StreamingAsr.diagResults.length > 12) StreamingAsr.diagResults.shift();
+  }
 
   constructor(private readonly cfg: ApiEndpointConfig) {}
 
@@ -122,7 +131,7 @@ export class StreamingAsr {
         let msg: {
           header?: { action?: string; error_code?: string; error_message?: string };
           payload?: {
-            output?: { sentence?: { text?: string }; text?: string };
+            output?: { sentence?: { text?: string; replace?: number }; text?: string };
           };
         };
         try { msg = JSON.parse(raw); } catch { return; }
@@ -138,16 +147,19 @@ export class StreamingAsr {
           settled = true;
           resolve();
         } else if (action === 'result-generated') {
-          // 文档：ASR 文本在 payload.output.sentence.text；兼容扁平 output.text
-          const t = msg.payload?.output?.sentence?.text ?? msg.payload?.output?.text ?? '';
-          if (t) {
-            // 文档：result-generated 是「当前累计的整段识别文本」（滚动全量），
-            // 新结果直接覆盖旧结果，绝不追加——否则「今天天气」+「今天天气怎么样？」会被拼在一起。
-            this.accumulated = t;
-            cb.onPartial(this.accumulated, false);
-          }
+          // 新协议（增量）：sentence.text = 要追加的增量；sentence.replace = 追加前删掉的尾部字符数。
+          // displayed = displayed.slice(0, len - replace) + text
+          // replace=0 纯追加；replace>0 识别修订（删尾部再追加），解决改前字导致的重复/错字。
+          const s = msg.payload?.output?.sentence ?? {};
+          const text = s.text ?? msg.payload?.output?.text ?? '';
+          const replace = s.replace ?? 0;
+          StreamingAsr.logDiag(`r${replace}+[${text.slice(0, 16)}]`); // 诊断：每条原始结果
+          this.accumulated = this.accumulated.slice(0, Math.max(0, this.accumulated.length - replace)) + text;
+          cb.onPartial(this.accumulated, false);
         } else if (action === 'task-finished') {
           this.finished = true;
+          // 定稿本身也是增量帧、已包含在 displayed 里；task-finished 到达即最终文本。
+          // 空结果（no-speech）：服务端可能连空文本帧都不发，以 displayed 为空为准。
           cb.onPartial(this.accumulated, true);
           this.settleFinish();
         } else if (action === 'task-failed') {
@@ -189,6 +201,8 @@ export class StreamingAsr {
   private sendFrame(pcm: Int16Array): void {
     const ws = this.ws;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // 服务端契约（已核对 model-proxy/voice/openai_voice_server.py）：所有二进制帧直接 extend
+    // 成一个 audio buffer，最后统一 _ws_fix_wav_header。所以首帧带 WAV 头、后续裸 PCM。
     const bytes = !this.frameSent
       ? pcmToWavBytes(pcm, 16000)
       : new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);

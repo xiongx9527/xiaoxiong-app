@@ -44,20 +44,42 @@ export function resolveModelPath(kind: ModelKind, name?: string): string {
   return name ? `${base}/${name}` : base;
 }
 
-/** 按句切分：把 LLM 输出切成可独立 TTS 的句子 */
+/** 按句切分：标点 或 字数上限 触发，取先到者。播放仍由 TTS 队列严格按序串行。 */
+const TTS_MAX_CHARS = 10; // 字数上限：没标点也按这个长度切，避免首播等太久
+// 小数点占位符：保护 3.14 这类数字，避免把 "." 当句号切开（TTS 会读错）
+const DOT = '\u0001';
+
+/** 按句切分：标点或字数触发。处理英文标点、小数点、英文缩写、URL。 */
 export function splitIntoSentences(buffer: string): {
   ready: string[];
   remaining: string;
 } {
   const ready: string[] = [];
-  // 中英文句末标点
-  const re = /[^。！？.!?]+[。！？.!?]+/g;
+  // 1) 先把不该切分的 "." 保护起来：小数点、英文缩写、URL、域名
+  const protectedText = buffer
+    .replace(/(\d)\.(\d)/g, `$1${DOT}$2`)                       // 3.14
+    .replace(/\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|U\.K|a\.m|p\.m)\./gi,
+      m => m.replace(/\./g, DOT))                                // 英文缩写
+    .replace(/(https?:\/\/|www\.)\S+/gi, m => m.replace(/\./g, DOT)); // URL/域名
+
+  // 2) 按标点切：尽量全——中文(，、；：。！？～·…—) + 英文(,;:!?.) + 波浪号/间隔号/省略号/破折号。
+  //    小数点/缩写/URL 的 "." 已保护成占位符，剩下的 "." 都是句号，可直接切。
+  const punct = '，,、；;：:！？!?。.～~·…—－';
+  const re = new RegExp(`[^${punct}]+[${punct}]+`, 'g');
   let last = 0;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(buffer)) !== null) {
-    const sentence = buffer.slice(last, m.index + m[0].length).trim();
-    if (sentence) ready.push(sentence);
+  while ((m = re.exec(protectedText)) !== null) {
+    const sentence = protectedText.slice(last, m.index + m[0].length).trim();
+    if (sentence) ready.push(sentence.replace(new RegExp(DOT, 'g'), '.'));
     last = m.index + m[0].length;
   }
-  return { ready, remaining: buffer.slice(last) };
+  let remaining = protectedText.slice(last);
+  // 3) 字数兜底：剩余超过上限、还没遇到标点，按字数切一段送出（尽早播报）
+  while ([...remaining].length > TTS_MAX_CHARS) {
+    const chars = [...remaining];
+    const chunk = chars.slice(0, TTS_MAX_CHARS).join('').replace(new RegExp(DOT, 'g'), '.');
+    ready.push(chunk);
+    remaining = chars.slice(TTS_MAX_CHARS).join('');
+  }
+  return { ready, remaining: remaining.replace(new RegExp(DOT, 'g'), '.') };
 }

@@ -9,6 +9,7 @@
 import { getLocale } from '../i18n';
 import Sound from 'react-native-sound';
 import { Paths } from 'expo-file-system';
+import { playWavFileViaAec3 } from './aec3';
 
 export type SootheSoundKey =
   | 'asr.failed'    // 没听清，请再说一遍
@@ -160,9 +161,11 @@ export function stopAudioFile(): void {
 }
 
 /** 用绝对路径播放任意音频文件（远程 TTS 写出的临时 wav） */
-export function playAudioFile(absPath: string): Promise<void> {
+export async function playAudioFile(absPath: string): Promise<void> {
   // 互斥：新音频开始前停掉正在播的（提示音/上一段），保证同一时刻只有一个声音
   stopAudioFile();
+  // aec3 激活时：用同一 AudioContext 播放并报告 far-end（时钟对齐，AEC3 才能消回声）
+  if (await playWavFileViaAec3(absPath)) return;
   return new Promise((resolve, reject) => {
     debugSound?.(`playFile=${absPath}`);
     const s = new Sound(absPath, '', (err) => {

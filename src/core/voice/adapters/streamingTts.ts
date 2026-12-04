@@ -161,7 +161,8 @@ export async function synthesizeStreamingTts(
         const buf = data as ArrayBuffer;
         chunks.push(buf.slice(0));
         if (!firstFrame) { firstFrame = true; onStart?.(); }
-        // 文档约定服务端推完帧后一定发 task-finished；帧空闲 5s 仅作兜底（防服务端偶发不发）
+        // 服务端推完帧后一定发 task-finished，收到即播放。5s 空闲仅作兜底（防服务端偶发不发）。
+        // 不能用短空闲提前关连接：finishWithAudio 会 close WS，后续音频帧会丢。
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => finishWithAudio(), 5000);
       }

@@ -4,7 +4,7 @@
  */
 
 import type { IVad } from '../types';
-import { getVadConfig, vadThresholdMargin, getVadThresholdParams } from '../../vadConfig';
+import { vadThresholdMargin, getVadThresholdParams } from '../../vadConfig';
 
 let vadStats = { maxRms: 0, voiced: 0, chunks: 0, submitted: 0 };
 export function getVadStats(): typeof vadStats { return { ...vadStats }; }
@@ -36,12 +36,11 @@ export class SileroVad implements IVad {
   private noiseFloor = 0; // 自适应噪声基线（环境底噪）
   private voiceFrames = 0; // 连续超阈值帧数（确认语音开始）
   private bargeInMode = false; // 插话模式：播报期间提高阈值，过滤 TTS 残留回声
-  /** 合并窗口：一个人说话中间思考停顿时，VAD 会切成两段。段提交后先暂存，
-   *  若窗口内又说话，把两段合并成一段，避免「今天…天气怎么样」被当成两句。
-   *  时长要覆盖「端点静音后的停顿 + 重新开口确认 3 帧(约300ms)」。
-   *  实测 1800ms 仍会把「今天…（停顿约1s）…天气怎么样」切成两句，后半句在下一轮
-   *  thinking 阶段被丢弃；加大到 4000ms，容忍自然的句内思考停顿。 */
-  private static readonly MERGE_WINDOW_MS = 4000;
+  /** 停顿时间：静音这么久判定为「句内停顿」，继续攒音频、不提交。 */
+  private static readonly PAUSE_MS = 600;
+  /** 提交时间：静音这么久判定为「说完了」，定稿整句给 ASR/LLM。必须 > 停顿时间(600ms)。 */
+  private static readonly SUBMIT_MS = 1000;
+  /** 切段暂存 + 多段合并：切断的音频段先存这里，期间又开口就接回合并；到 SUBMIT_MS 才定稿。 */
   private pendingSegment: Int16Array[] = [];
   private mergeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -52,6 +51,10 @@ export class SileroVad implements IVad {
     this.voiceFrames = 0;
     this.voiced = false;
     this.buffer = [];
+    this.clearSegments();
+  }
+
+  private clearSegments(): void {
     this.pendingSegment = [];
     if (this.mergeTimer) { clearTimeout(this.mergeTimer); this.mergeTimer = null; }
   }
@@ -59,8 +62,7 @@ export class SileroVad implements IVad {
   async start(): Promise<void> {
     this.running = true;
     this.buffer = [];
-    this.pendingSegment = [];
-    if (this.mergeTimer) { clearTimeout(this.mergeTimer); this.mergeTimer = null; }
+    this.clearSegments();
     this.voiced = false;
     this.silenceMs = 0;
     this.voiceFrames = 0;
@@ -104,7 +106,6 @@ export class SileroVad implements IVad {
     if (isVoiced) vadStats.voiced++;
 
     const chunkMs = (pcm.length / 16000) * 1000; // 本块时长
-    const cfg = getVadConfig();
     if (isVoiced) {
       this.silenceMs = 0;
       this.voicedMs += chunkMs;
@@ -112,7 +113,7 @@ export class SileroVad implements IVad {
       // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
       const confirmFrames = this.bargeInMode ? 5 : 3;
       if (!this.voiced && this.voiceFrames >= confirmFrames) {
-        // 若上一段还在合并窗口内（思考停顿后继续说），把它接回来一起识别
+        // 停顿切断过：把暂存段接回 buffer，合并成完整一句，不分段给 LLM
         if (this.pendingSegment.length) {
           this.buffer = [...this.pendingSegment, ...this.buffer];
           this.pendingSegment = [];
@@ -121,53 +122,64 @@ export class SileroVad implements IVad {
         // 不清空 buffer：确认前的超阈值帧（如「今」）已在里面，清掉会丢开头。
         this.voiced = true; this.voicedMs = 0; this.startCb?.();
       }
-      // 所有超阈值帧都进 buffer（包括确认前的开头帧），避免 HTTP 兜底时丢字
-      if (isVoiced) {
+      // 确认说话后所有帧都进 buffer（含超阈值帧和静音帧）：
+      // 之前只 push isVoiced 帧，确认后的静音帧不进 buffer，导致 buffer 空、静音提交分支
+      // （要求 buffer.length>0）永不触发 → voiced 卡住、不给 LLM。
+      if (this.voiced || isVoiced) {
         this.buffer.push(pcm);
-        // 强制超时提交：持续说话（无静音）时也必须提交，否则 buffer 无限累积，
-        // 服务端会拒绝超过 120s 的音频。原逻辑只在静音分支检查，导致 24 分钟超长音频。
-        if (this.voicedMs > cfg.maxSpeechMs) this.submitSegment();
+        // 不做「说话时长强制提交」：去掉了该设置，只按静音（PAUSE_MS/SUBMIT_MS）断句
       }
-    } else if (this.voiced && this.buffer.length > 0) {
+    } else if (this.buffer.length > 0) {
+      // 静音帧继续攒进 buffer，保持音频连续。
+      this.buffer.push(pcm);
       this.silenceMs += chunkMs;
-      // 连续静音达到端点阈值才提交（避免说话中间的短停顿被切断）
-      if (this.silenceMs >= cfg.endpointMs) this.submitSegment();
+      // 静音 < PAUSE_MS：短停顿，只攒不切。
+      // PAUSE_MS ≤ 静音 < SUBMIT_MS：切断（暂存 buffer），期间又开口会接回合并。
+      if (this.silenceMs >= SileroVad.PAUSE_MS && !this.mergeTimer) this.submitSegment();
     }
     if (!isVoiced) {
       this.voiceFrames = 0;
-      // 尚未确认说话时的静音：丢弃确认前暂存的帧，避免短暂噪音污染下一段
-      if (!this.voiced) this.buffer = [];
+      // 确认前不清 buffer：说话开头的爆破音间隙（「天」气）会让单帧能量低于阈值，
+      // 清 buffer 就丢字。开头帧全部保留，噪音由服务端 VAD 过滤。
     }
     // 静音超时后回到未说话状态（等待下一次高阈值确认）
-    if (this.voiced && this.silenceMs >= getVadConfig().endpointMs) this.voiced = false;
+    if (this.voiced && this.silenceMs >= SileroVad.SUBMIT_MS) this.voiced = false;
     this.native?.feedAudio?.(pcm);
     // 返回「可能是人声」：已确认说话中，或当前帧超阈值就喂（不丢开头的「你好」）。
     // 干扰过滤主要靠 device-playing 门控 + echo guard，不靠这里卡帧数（否则丢字）。
     return this.voiced || isVoiced;
   }
 
-  /** 提交语音段：先暂存合并窗口，期间又说话则与上一段合并；超时才真正提交 */
+  /** 切断：静音到 PAUSE_MS 时把 buffer 暂存，启动 mergeTimer；
+   *  期间又开口 → 接回合并（见 isVoiced 分支）；到 SUBMIT_MS 没再开口 → 定稿整句。 */
   private submitSegment(): void {
     if (this.buffer.length === 0) return;
     this.pendingSegment = this.pendingSegment.concat(this.buffer);
     this.buffer = [];
     this.voiced = false;
     this.voicedMs = 0;
-    this.silenceMs = 0;
     this.voiceFrames = 0;
     if (this.mergeTimer) clearTimeout(this.mergeTimer);
+    // 从切断时刻到 SUBMIT_MS 还有 (SUBMIT_MS - silenceMs)，到点定稿
+    const remaining = Math.max(100, SileroVad.SUBMIT_MS - this.silenceMs);
     this.mergeTimer = setTimeout(() => {
       this.mergeTimer = null;
-      const seg = this.pendingSegment;
-      this.pendingSegment = [];
-      if (!seg.length) return;
-      const total = seg.reduce((n, b) => n + b.length, 0);
-      const merged = new Int16Array(total);
-      let off = 0;
-      for (const b of seg) { merged.set(b, off); off += b.length; }
-      vadStats.submitted++;
-      this.endCb?.(merged);
-    }, SileroVad.MERGE_WINDOW_MS);
+      this.finalizeSegment();
+    }, remaining);
+  }
+
+  /** 定稿：把暂存的所有段拼成完整一句，交给 session 送 ASR/LLM */
+  private finalizeSegment(): void {
+    if (!this.pendingSegment.length) return;
+    const seg = this.pendingSegment;
+    this.pendingSegment = [];
+    this.silenceMs = 0;
+    const total = seg.reduce((n, b) => n + b.length, 0);
+    const merged = new Int16Array(total);
+    let off = 0;
+    for (const b of seg) { merged.set(b, off); off += b.length; }
+    vadStats.submitted++;
+    this.endCb?.(merged);
   }
 
   onSpeechStart(cb: () => void): void { this.startCb = cb; }
