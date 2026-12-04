@@ -38,6 +38,7 @@ export class IdleExitMonitor {
   private timers: ReturnType<typeof setTimeout>[] = [];
   private armedAt = 0;
   private totalMs = 0;
+  private cancelTimer: ReturnType<typeof setTimeout> | null = null; // 延迟取消：过滤 speechActive 瞬时抖动
   private listeners = new Set<() => void>();
 
   constructor(private readonly cb: IdleCallbacks) {}
@@ -52,9 +53,19 @@ export class IdleExitMonitor {
   /** 任意状态变化都调这里：统一决定 arm / cancel */
   sync(): void {
     if (!this.canPrompt()) {
-      this.cancel();
+      // 延迟取消：播报尾音/噪音让 speechActive 瞬时抖动、提示音 ducking 期间，都不该把倒数清零。
+      // 1500ms 内恢复 canPrompt 就撤销取消；持续 false 才真正 cancel（真说话/阶段切换）。
+      // 1500ms 覆盖短提示音的 ducking（playPromptMp3 播完即解除）。
+      if (!this.cancelTimer) {
+        this.cancelTimer = setTimeout(() => {
+          this.cancelTimer = null;
+          if (!this.canPrompt()) this.cancel();
+        }, 1500);
+      }
       return;
     }
+    // 恢复可计时：撤销待取消，倒数继续（关键：不清零、不重来）
+    if (this.cancelTimer) { clearTimeout(this.cancelTimer); this.cancelTimer = null; }
     if (this.timers.length) return; // 当前段正在计时
     const { promptMs, exitMs } = this.cb.getTiming();
     if (this.stage === 0) {
@@ -64,8 +75,10 @@ export class IdleExitMonitor {
       this.timers.push(setTimeout(() => {
         this.timers = [];
         if (this.stage !== 1 || !this.canPrompt()) return;
-        this.cb.onStillThere();       // 内部会开 ducking → 触发再次 sync → cancel 清零
-        this.stage = 2;               // 故必须在 onStillThere 之后设 stage2
+        this.cb.onStillThere();       // 内部会开 ducking → 触发 sync（延迟 cancel）
+        // 已进入 stage2，撤销 onStillThere 可能设下的待取消，避免 500ms 后把 stage2 计时清掉
+        if (this.cancelTimer) { clearTimeout(this.cancelTimer); this.cancelTimer = null; }
+        this.stage = 2;
         this.armedAt = 0;
         this.totalMs = 0;
         this.notify();
@@ -84,6 +97,7 @@ export class IdleExitMonitor {
 
   /** 强制清零（打断/停止时用） */
   cancel(): void {
+    if (this.cancelTimer) { clearTimeout(this.cancelTimer); this.cancelTimer = null; }
     this.timers.forEach(t => clearTimeout(t));
     this.timers = [];
     this.stage = 0;
