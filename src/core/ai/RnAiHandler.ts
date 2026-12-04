@@ -18,8 +18,10 @@ import type { Msg } from '@agentscope-ai/agentscope/message';
 import type { AiHandler } from '../voice/types';
 import { config } from '../../config';
 import { RnChatModel } from './RnChatModel';
-import { t } from '../i18n';
+import { t, getLocale } from '../i18n';
 import { isThinkEnabled } from '../thinkConfig';
+import { createLocalToolkit } from '../tools';
+import { initRemoteMcp } from '../tools/mcpTool';
 
 /**
  * 按句末标点断句（。！？.!?），分段送 TTS。
@@ -43,12 +45,22 @@ export function createRnAiHandler(): AiHandler | null {
       signal: ctx.signal,
     });
 
-    // 用 AgentScope 的 Agent 做编排；工具在 RN 侧不开放（无 shell/文件）
+    // 用 AgentScope 的 Agent 做编排；本地工具箱（定位+时间）+ 远程 MCP 工具（天气/问数等）。
+    // 远程 MCP 异步注册（连接+工具发现+探活重连），连不上不影响本地工具与基本对话。
+    const toolkit = createLocalToolkit(config.builtins);
+    await initRemoteMcp(toolkit, config.mcp);
+    // maxIters 放大到 6：1 次回答 + 最多 5 轮工具调用/结果回灌。
     const agent = new Agent({
       name: '小熊助手',
-      sysPrompt: t('ai.systemPrompt') || '你是小熊助手，用简洁友好的中文回答。',
+      // 明确告诉 LLM 当前语言环境：否则英文模式下 LLM 可能仍用中文/混合回答，
+      // 单位/格式也跟着乱。TTS 按 locale 走，回答语言必须一致。
+      sysPrompt: (t('ai.systemPrompt') || '你是小熊助手。')
+        + (getLocale().startsWith('en')
+          ? '\nAlways respond in English. Use English units and number formats.'
+          : '\n始终用中文回答。使用中文单位和数字读法。'),
       model,
-      maxIters: 1, // 语音助手单轮：不做多轮工具循环
+      toolkit,
+      maxIters: 6,
     });
 
     // 把 history 转成 AgentScope 的 Msg 结构（充分使用其消息抽象）

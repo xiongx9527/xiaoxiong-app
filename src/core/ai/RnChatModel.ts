@@ -64,16 +64,17 @@ export class RnChatModel extends ChatModelBase {
   private readonly signal?: AbortSignal;
   private lastUsage?: ChatUsage;
 
-  constructor({ modelName, api, timeoutMs = 12000, signal }: RnChatModelOptions) {
+  constructor({ modelName, api, timeoutMs = 30000, signal }: RnChatModelOptions) {
     super({ modelName, stream: true, maxRetries: 0 });
     this.api = api;
     this.timeoutMs = timeoutMs;
     this.signal = signal;
   }
 
-  /** AgentScope 工具调用在 RN 侧不开放（无本地 shell/文件工具） */
-  _formatToolSchemas(_tools: unknown): unknown[] { return []; }
-  _formatToolChoice(_toolChoice?: unknown): unknown { return undefined; }
+  /** AgentScope 工具 schema 已是 OpenAI 格式（{type:'function', function:{...}}），直接透传给 LLM。 */
+  _formatToolSchemas(tools: unknown): unknown[] { return (tools ?? []) as unknown[]; }
+  /** 工具选择策略直接透传（'auto' | 'none' | 'required' | 工具名），LLM 兼容 OpenAI 格式。 */
+  _formatToolChoice(toolChoice?: unknown): unknown { return toolChoice; }
 
   /**
    * 调 OpenAI 兼容 /chat/completions，真流式 SSE（XHR onprogress 增量解析 data: 行）。
@@ -86,7 +87,37 @@ export class RnChatModel extends ChatModelBase {
     options: { messages: unknown; [key: string]: unknown },
   ): Promise<ChatResponse | AsyncGenerator<ChatResponse, ChatResponse>> {
     const msgs = (options.messages ?? []) as Msg[];
-    const messages = msgs.map(m => ({ role: m.role, content: getTextContent(m) ?? '' }));
+    // 把 AgentScope Msg 的 content blocks 转成 OpenAI 消息格式（参照 AgentScope OpenAIChatFormatter）：
+    // text → content、tool_call → tool_calls、tool_result → 独立的 role:tool 消息。
+    // 不用 getTextContent（会丢 tool 消息的 id/name/output）。
+    const messages: Array<Record<string, unknown>> = [];
+    for (const m of msgs) {
+      const blocks = (m.content ?? []) as unknown as Array<Record<string, unknown>>;
+      const toolCalls: Array<Record<string, unknown>> = [];
+      let text = '';
+      const toolResults: Array<Record<string, unknown>> = [];
+      for (const b of blocks) {
+        if (b.type === 'text') text += String(b.text ?? '');
+        else if (b.type === 'tool_call') {
+          toolCalls.push({
+            id: b.id, type: 'function',
+            function: { name: b.name, arguments: typeof b.input === 'string' ? b.input : JSON.stringify(b.input ?? {}) },
+          });
+        } else if (b.type === 'tool_result') {
+          const out = b.output;
+          toolResults.push({
+            role: 'tool', tool_call_id: b.id, name: b.name,
+            content: typeof out === 'string' ? out : JSON.stringify(out ?? ''),
+          });
+        }
+      }
+      if (text || toolCalls.length) {
+        messages.push({ role: m.role, ...(text ? { content: text } : { content: '' }), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
+      }
+      messages.push(...toolResults);
+    }
+    // 工具 schema：AgentScope 通过 options.tools 传入（_formatToolSchemas 已格式化为 OpenAI 格式）
+    const tools = (options as { tools?: unknown }).tools;
 
     const base = this.api.baseUrl.replace(/\/$/, '');
     const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
@@ -98,6 +129,8 @@ export class RnChatModel extends ChatModelBase {
     let lineBuffer = '';     // SSE 行缓冲（跨 progress 的不完整行）
     let processedLen = 0;    // 已处理的 responseText 长度
     let settled = false;
+    // 工具调用分片累积：OpenAI 流式 tool_calls 按 index 分片返回（id/name 在首片，arguments 分散多片）
+    const accToolCalls = new Map<number, { id: string; name: string; args: string }>();
 
     // 解析增量 SSE 文本
     const consume = () => {
@@ -114,7 +147,10 @@ export class RnChatModel extends ChatModelBase {
         if (payload === '[DONE]') continue;
         try {
           const d = JSON.parse(payload) as {
-            choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+            choices?: Array<{ delta?: {
+              content?: string; reasoning_content?: string;
+              tool_calls?: Array<{ index: number; id?: string; type?: string; function?: { name?: string; arguments?: string } }>;
+            } }>;
             usage?: { prompt_tokens?: number; completion_tokens?: number };
           };
           const delta = d.choices?.[0]?.delta;
@@ -123,6 +159,17 @@ export class RnChatModel extends ChatModelBase {
               type: 'chat_usage', inputTokens: d.usage.prompt_tokens ?? 0,
               outputTokens: d.usage.completion_tokens ?? 0, time: 0,
             };
+          }
+          // 工具调用分片：按 index 累积 id/name/arguments（arguments 是 JSON 字符串，跨多片）
+          if (delta?.tool_calls) {
+            for (const tc of delta.tool_calls) {
+              const i = tc.index ?? 0;
+              const acc = accToolCalls.get(i) ?? { id: '', name: '', args: '' };
+              if (tc.id) acc.id = tc.id;
+              if (tc.function?.name) acc.name = tc.function.name;
+              if (tc.function?.arguments) acc.args += tc.function.arguments;
+              accToolCalls.set(i, acc);
+            }
           }
           const reasoning = delta?.reasoning_content;
           const content = delta?.content;
@@ -162,7 +209,7 @@ export class RnChatModel extends ChatModelBase {
       queue.close();
     };
     xhr.onerror = () => { if (!settled) { settled = true; queue.close(new Error('LLM 网络错误')); } };
-    xhr.ontimeout = () => { if (!settled) { settled = true; queue.close(new Error(t('error.llmTimeout'))); } };
+    xhr.ontimeout = () => { if (!settled) { settled = true; queue.close(new Error('LLM timeout')); } };
     if (signal) {
       const onAbort = () => { if (!settled) { settled = true; xhr.abort(); queue.close(new Error('Aborted')); } };
       if (signal.aborted) onAbort();
@@ -173,6 +220,7 @@ export class RnChatModel extends ChatModelBase {
     xhr.send(JSON.stringify({
       messages,
       stream: true, // 真流式 SSE
+      ...(tools ? { tools } : {}), // 工具 schema（AgentScope 传入，OpenAI 格式）
       ...(isThinkEnabled() ? { think: true } : {}),
     }));
 
@@ -184,11 +232,28 @@ export class RnChatModel extends ChatModelBase {
         last = chunk;
         yield chunk;
       }
-      if (!full) throw new Error(t('error.llmEmpty'));
+      // 工具调用：SSE 收齐后把累积的 tool_calls 作为完整 block yield 给 Agent，
+      // Agent 据此执行工具并把 tool_result 追加进 messages 再调本模型（多轮）。
+      const toolCallBlocks = Array.from(accToolCalls.values()).map(tc => ({
+        type: 'tool_call', id: tc.id, name: tc.name,
+        input: tc.args || '{}', state: 'pending', created_at: createdAt,
+      }));
+      if (toolCallBlocks.length) {
+        // 直接 yield（queue 已 close）：Agent 收到 tool_call block 才会执行工具。
+        yield {
+          type: 'chat', id: `rn-tool-${Date.now()}`, createdAt,
+          content: toolCallBlocks as never,
+          usage: modelRef.lastUsage,
+        } as ChatResponse;
+      }
+      if (!full && !toolCallBlocks.length) throw new Error('LLM returned empty content');
       // return 一个含完整正文的 ChatResponse（Agent 用它作为 completedResponse）
       const finalResp: ChatResponse = {
         type: 'chat', id: `rn-final-${Date.now()}`, createdAt,
-        content: [{ type: 'text', text: full, id: `final-${Date.now()}`, created_at: createdAt }],
+        content: [
+          ...(full ? [{ type: 'text', text: full, id: `final-${Date.now()}`, created_at: createdAt }] : []),
+          ...(toolCallBlocks as never[]),
+        ] as never,
         usage: modelRef.lastUsage,
       };
       return finalResp;

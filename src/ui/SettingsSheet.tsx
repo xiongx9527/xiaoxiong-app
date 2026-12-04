@@ -427,14 +427,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadFailPrompt')} hint={t('settings.vadFailPromptHint')}>
-            <Switch
-              value={vad.failurePromptEnabled}
-              onValueChange={(v) => { void setVadConfig({ failurePromptEnabled: v }); }}
-              trackColor={{ false: tokens.border, true: tokens.accent }}
-              thumbColor={vad.failurePromptEnabled ? '#fff' : tokens.textMuted}
-            />
-          </SettingRow>
         </Group>
 
         {/* 其他设置 */}

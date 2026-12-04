@@ -15,7 +15,9 @@ import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
 import { isAudioPlaying } from './src/core/audio/sootheSounds';
 import { getTtsConnState } from './src/core/voice/adapters/streamingTts';
 import { getAec3Diag } from './src/core/audio/aec3';
+import { getLastSpokenText } from './src/core/session/VoiceSession';
 import { getStreamingAsrDiag } from './src/core/voice/adapters/streamingAsr';
+import { mcpDebug } from './src/core/tools/mcpTool';
 import { loadWakeConfig } from './src/core/session/wakeConfig';
 import { loadFontConfig, fs, useFontScale } from './src/core/fontConfig';
 import { m } from './src/ui/metrics';
@@ -60,6 +62,8 @@ function App() {
   const [ttsStatus, setTtsStatus] = useState('');
   const [recognizing, setRecognizing] = useState(false); // listening 期间是否正在识别
   const [asrDraft, setAsrDraft] = useState(''); // 流式 ASR 草稿：边说边显示
+  const asrFinalizedRef = useRef(false); // 已定稿：忽略后续迟到的 partial，避免定稿文字被 partial 覆盖闪动
+  const draftClearedRef = useRef(false); // 本轮识别草稿是否已被 LLM 吐字清掉（吐字前不清除识别文字）
   const [bargeInDraft, setBargeInDraft] = useState(''); // 播报期间插话识别文字
   const bargeInTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -70,7 +74,6 @@ function App() {
   const lastTapRef = useRef(0); // 防快速点击
   const ttsFailedRef = useRef(false); // 本轮 TTS 是否已失败（防止迟到 ttsEnd 把 failed 覆盖成 done）
   const [diag, setDiag] = useState('初始化中…');
-  const [errorExpanded, setErrorExpanded] = useState(false);
   const [asrDown, setAsrDown] = useState(false);
   const [partialActive, setPartialActive] = useState(false); // 正在滚动识别文字：图标跟文字同帧
   const [orbStage, setOrbStage] = useState(''); // 调试：光球实际渲染的阶段
@@ -118,6 +121,8 @@ function App() {
         `ws:[${ad?.ws ?? ''}]`,
         `raw:${raws}`,
         `idle:stage${idle?.stage ?? 0} 还在吗${stillS}s 退下${exitS}s can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
+        `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} cli${mcpDebug.clients}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
+        `TTS:${getLastSpokenText().slice(0, 80)}`,
         `AEC3:${getAec3Diag()}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）
@@ -201,6 +206,13 @@ function App() {
       // 流式草稿：partial 到达即显示。服务端在 finish 后才回 partial，与 asrFinal 几乎同时，
       // 因此定稿后延迟清空，让识别文字至少停留 1.2s 让用户看见，再交给「我说」框。
       if (e.type === 'asrPartial') {
+        // 定稿后服务端可能还回一条迟到的 partial（rolling 全量），内容比 final 短/不同，
+        // 覆盖上去会让定稿文字闪动——定稿后直接忽略，直到下一轮 wake/listening 重置。
+        if (asrFinalizedRef.current) return;
+        // 播报/思考期间 VAD 把播报声当语音喂给 ASR，回传的 partial 是播报声的文字，
+        // 覆盖上去会把正在播报的回答文字盖掉（看起来「文字没了」）——这些阶段忽略 asrPartial。
+        const curPhase = built.current?.session.currentPhase;
+        if (curPhase === 'answering' || curPhase === 'thinking') return;
         if (draftTimer.current) clearTimeout(draftTimer.current);
         // 文字出现的同时切「识别中」图标：同一事件内 setState，同一帧渲染，图标和文字绝不脱节
         setPartialActive(true);
@@ -208,28 +220,38 @@ function App() {
         setAsrDraft(e.text ?? '');
       }
       if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
-        if (draftTimer.current) clearTimeout(draftTimer.current);
-        setAsrDraft('');
+        // 已定稿的文字不能被这些辅助事件清掉（否则 LLM 吐字前识别文字就消失了）；
+        // 只有未定稿的草稿才在这些事件里清。
+        if (!asrFinalizedRef.current) {
+          if (draftTimer.current) clearTimeout(draftTimer.current);
+          setAsrDraft('');
+        }
       }
       // 定稿入队；播报完成出队（队列依次显示，后续可扩展插话优先级）
       // 新唤醒才清空「我说」框，回默认提示；播报结束保留上一轮内容
-      if (e.type === 'wake') setFinalizedQueue([]);
+      if (e.type === 'wake') { setFinalizedQueue([]); asrFinalizedRef.current = false; draftClearedRef.current = false; }
+      if (e.type === 'listening') { asrFinalizedRef.current = false; draftClearedRef.current = false; } // 新一轮听态：允许 partial 更新
       if (e.type === 'asrFinal') {
         const text = (e.text ?? '').trim();
-        // 「我说」框显示最近一轮定稿：新一轮替换旧的
-        if (text) setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
-        // 草稿区用 final 文本覆盖（partial 与 final 可能不同），保证两处一致；延迟清除让人看清楚
-        setAsrDraft(text);
-        if (draftTimer.current) clearTimeout(draftTimer.current);
-        draftTimer.current = setTimeout(() => setAsrDraft(''), 2500);
+        if (text) {
+          asrFinalizedRef.current = true; // 冻结：忽略之后迟到的 partial，避免闪动
+          setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
+          setAsrDraft(text); // 定稿文字保留显示，直到 LLM 吐字
+        }
       }
-      // 开始思考/回答：识别文字已经进「我说」框，草稿区立即清空，交给阶段提示
-      // （否则播报时草稿区还挂着上一句识别文字）
-      if (e.type === 'llmStart') {
+      // LLM 真正吐出第一个字时才清识别草稿：吐字前一直显示用户说的话（不删）。
+      // llmStart 不清——此时 LLM 还没吐字，清了会出现「识别文字消失但回答没来」的空窗。
+      if (e.type === 'llmDelta' && !draftClearedRef.current) {
+        draftClearedRef.current = true;
         if (draftTimer.current) clearTimeout(draftTimer.current);
         setAsrDraft('');
       }
-      if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-30));
+      // 新唤醒（wake）才清空历史事件：打断（bargeIn）时保持正在播报的文字，不清；
+      // 退下后文字会留到下次唤醒才清，避免"没播报完文字就没了"。
+      if (e.type === 'wake') { setEvents([]); return; }
+      // 窗口放大到 200：一轮带工具调用的天气回答会产生很多事件（多组 llmStart/llmDelta/
+      // llmDone/ttsStart），30 条会把开头的 llmDelta 挤出去 → reply 重算时文字丢失。
+      if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-200));
     });
 
     void Promise.all([initLocale(), initTheme()]).then(() => {
@@ -267,32 +289,34 @@ function App() {
     let thinkingDone = false;
     let reply = '';
     let replyDone = false;
-    let error: string | undefined;
+    let awaitNewRound = false; // asrFinal 之后等待新一轮 llmStart：只有第一个 llmStart 才清 reply
+    let inAnswer = false; // 是否正在播报（ttsStart→ttsEnd/answerDone），播报期间的 asrFinal 是播报尾音，不算新一轮
     for (const e of events) {
       // transcript 由 finalizedQueue 队首提供（见下方），此处不再从 events 取
       // 思考框只显示 LLM 思考链（reasoning_content），且只在回复出来前显示：
       // 新轮开始清空上一轮；llmDone/回复一出立即清空思考框
       // 对齐 app-product：正文（llmDelta）一出即 thinkingDone=true → 思考框隐藏
-      if (e.type === 'llmStart') { thinking = ''; thinkingDone = false; reply = ''; replyDone = false; }
+      if (e.type === 'ttsStart') inAnswer = true;
+      if (e.type === 'ttsEnd' || e.type === 'answerDone') inAnswer = false;
+      // 播报期间的 asrFinal 是播报声被识别成文字，不是用户新话，不能作为新一轮边界
+      if (e.type === 'asrFinal' && (e.text ?? '').trim() && !inAnswer) { awaitNewRound = true; }
+      if (e.type === 'llmStart') {
+        thinking = ''; thinkingDone = false;
+        // 只有「用户说了新话后的第一个 llmStart」才清 reply；播报中工具调用等误触发的
+        // llmStart 不清，否则播报文字会被清掉。
+        if (awaitNewRound) { reply = ''; replyDone = false; awaitNewRound = false; }
+      }
       if (e.type === 'llmThinking') { thinking += e.text ?? ''; thinkingDone = false; }
       // 正文一流出：思考框隐藏，回复框立即显示正在生成的正文（无空窗、不重复）
-      if (e.type === 'llmDelta') { thinkingDone = true; reply += (e.text ?? '').replace(/[\r\n]+/g, ' '); } // 去掉 LLM 换行，文字连续显示
-      if (e.type === 'llmDone') { thinkingDone = true; reply = e.text || reply; }
-      if (e.type === 'ttsStart') { replyDone = true; reply = e.text || reply; }
-      if (e.type === 'error') {
-        // error 对象与 phase/reason 都在 metadata 里（见 VoiceSession.emit）
-        const meta = e.metadata as { error?: unknown; phase?: string; reason?: string } | undefined;
-        const er = meta?.error ?? e.error;
-        if (er instanceof Error) error = er.message || String(er);
-        else if (typeof er === 'string') error = er;
-        else error = JSON.stringify(er ?? {}) || 'error';
-        if (meta?.phase) error = `[${meta.phase}] ${error}`;
-        if (meta?.reason) error = `${error} (${meta.reason})`;
-      }
+      // LLM 回复统一去掉换行（含空行），底部 Text 单行显示不出现空行
+      const cleanText = (t?: string) => (t ?? '').replace(/[\r\n]+/g, ' ');
+      if (e.type === 'llmDelta') { thinkingDone = true; reply += cleanText(e.text); }
+      if (e.type === 'llmDone') { thinkingDone = true; reply = cleanText(e.text) || reply; }
+      if (e.type === 'ttsStart') { replyDone = true; reply = cleanText(e.text) || reply; }
     }
     // 「我说」框显示定稿队列队首
     const shown = finalizedQueue[0]?.text ?? transcript;
-    return { transcript: shown, thinking, thinkingDone, reply, replyDone, error };
+    return { transcript: shown, thinking, thinkingDone, reply, replyDone };
   }, [events, finalizedQueue]);
 
   // 调试：右上角兜底状态（ttsStatus 为空时）的判定依据，验证「生成中/完成」出现时点
@@ -349,28 +373,40 @@ function App() {
           setBargeInDraft('');
         }
         if (e.type === 'asrPartial') {
+          if (asrFinalizedRef.current) return;
+          const curPhase = built.current?.session.currentPhase;
+          if (curPhase === 'answering' || curPhase === 'thinking') return;
           if (draftTimer.current) clearTimeout(draftTimer.current);
           setPartialActive(true);
           setRecognizing(true);
           setAsrDraft(e.text ?? '');
         }
         if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
-          if (draftTimer.current) clearTimeout(draftTimer.current);
-          setAsrDraft('');
+          if (!asrFinalizedRef.current) {
+            if (draftTimer.current) clearTimeout(draftTimer.current);
+            setAsrDraft('');
+          }
         }
-        if (e.type === 'wake') setFinalizedQueue([]);
+        if (e.type === 'wake') { setFinalizedQueue([]); asrFinalizedRef.current = false; draftClearedRef.current = false; }
+        if (e.type === 'listening') { asrFinalizedRef.current = false; draftClearedRef.current = false; }
         if (e.type === 'asrFinal') {
           const text = (e.text ?? '').trim();
-          if (text) setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
-          setAsrDraft(text); // 与定稿区一致：用 final 覆盖 partial
-          if (draftTimer.current) clearTimeout(draftTimer.current);
-          draftTimer.current = setTimeout(() => setAsrDraft(''), 2500);
+          if (text) {
+            asrFinalizedRef.current = true;
+            setFinalizedQueue([{ id: e.sessionId + '-' + e.timestamp, text }]);
+            setAsrDraft(text);
+          }
         }
-        if (e.type === 'llmStart') {
+        // LLM 吐出第一个字时才清草稿（吐字前识别文字保留）
+        if (e.type === 'llmDelta' && !draftClearedRef.current) {
+          draftClearedRef.current = true;
           if (draftTimer.current) clearTimeout(draftTimer.current);
           setAsrDraft('');
         }
-        if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-30));
+        if (e.type === 'wake') { setEvents([]); return; }
+        // 窗口放大到 200：一轮带工具调用的天气回答会产生很多事件（多组 llmStart/llmDelta/
+      // llmDone/ttsStart），30 条会把开头的 llmDelta 挤出去 → reply 重算时文字丢失。
+      if (e.type !== 'asrPartial') setEvents(prev => [...prev, e].slice(-200));
       });
       void startMic((pcm) => built.current?.session.feedAudio(pcm));
     }
@@ -464,20 +500,14 @@ function App() {
           answering={phase === 'answering'}
           speakingNow={speaking}
         />
-        {/* 错误提示：仅调试模式显示 */}
-        {debug && state.error ? (
-          <TouchableOpacity onPress={() => setErrorExpanded(v => !v)} activeOpacity={0.8}>
-            <Text style={[styles.errorInfo, { color: c.error }]}>
-              {errorExpanded || state.error.length <= 80 ? state.error : state.error.slice(0, 80) + '…（点按展开）'}
-            </Text>
-          </TouchableOpacity>
-        ) : null}
       </View>
 
       {/* 底部文字：用主状态判断——听态显示说的话，回答态显示 LLM 吐的字，互斥不重叠 */}
       <View style={styles.bottomText}>
         <Text style={{ color: c.text, fontSize: fs(m.fontMd), textAlign: 'center' }}>
-          {phase === 'listening' && asrDraft ? asrDraft : (state.reply || state.transcript)}
+          {phase === 'listening' || phase === 'idle'
+            ? (asrDraft || state.transcript) // 听态/待唤醒只显示用户话，退下后不残留旧回答
+            : (state.reply || state.transcript)}
         </Text>
       </View>
 
@@ -525,7 +555,6 @@ const styles = StyleSheet.create({
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },
   debugText: { position: 'absolute', left: 12, top: 20, width: 320, color: '#ff6b6b', fontSize: 9, textAlign: 'left', flexWrap: 'wrap' },
-  errorInfo: { maxWidth: '92%', fontSize: 11, textAlign: 'center', paddingHorizontal: 10, paddingVertical: 4 },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap' },
   hint: { fontSize: 14, lineHeight: 21, textAlign: 'center' },
   phase: { fontSize: 11, paddingVertical: 3, paddingHorizontal: 10, borderRadius: 999, borderWidth: 1 },

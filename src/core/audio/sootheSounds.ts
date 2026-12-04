@@ -12,30 +12,21 @@ import { Paths } from 'expo-file-system';
 import { playWavFileViaAec3 } from './aec3';
 
 export type SootheSoundKey =
-  | 'asr.failed'    // 没听清，请再说一遍
   | 'llm.failed'    // 暂时想不出来
   | 'tts.failed'    // 播报出问题
   | 'slow.llm'      // 让我想想
-  | 'slow.asr'      // 正在识别
-  | 'slow.tts'      // 马上说给你听
   | 'wake.ack'       // 我在（唤醒问候）
   | 'wake.stillThere'// 还在吗（挽留）
   | 'wake.bye';      // 先休息了（自动退下）
 
 /** 确保 MP3 被 Metro 打包（require 字面量，资源本身不用于播放，播放用 bundle 真实路径） */
 void [
-  require('../../../assets/sounds/soothe_asr_failed_zh.mp3'),
-  require('../../../assets/sounds/soothe_asr_failed_en.mp3'),
   require('../../../assets/sounds/soothe_llm_failed_zh.mp3'),
   require('../../../assets/sounds/soothe_llm_failed_en.mp3'),
   require('../../../assets/sounds/soothe_tts_failed_zh.mp3'),
   require('../../../assets/sounds/soothe_tts_failed_en.mp3'),
   require('../../../assets/sounds/soothe_slow_llm_zh.mp3'),
   require('../../../assets/sounds/soothe_slow_llm_en.mp3'),
-  require('../../../assets/sounds/soothe_slow_asr_zh.mp3'),
-  require('../../../assets/sounds/soothe_slow_asr_en.mp3'),
-  require('../../../assets/sounds/soothe_slow_tts_zh.mp3'),
-  require('../../../assets/sounds/soothe_slow_tts_en.mp3'),
   require('../../../assets/sounds/greeting_zh.mp3'),
   require('../../../assets/sounds/greeting_en.mp3'),
   require('../../../assets/sounds/still_there_zh.mp3'),
@@ -46,10 +37,6 @@ void [
 
 /** 静态资源映射：Metro require 必须是字面量 */
 const SOURCES: Record<SootheSoundKey, { zh: string; en: string }> = {
-  'asr.failed': {
-    zh: 'bundle:soothe_asr_failed_zh.mp3',
-    en: 'bundle:soothe_asr_failed_en.mp3',
-  },
   'llm.failed': {
     zh: 'bundle:soothe_llm_failed_zh.mp3',
     en: 'bundle:soothe_llm_failed_en.mp3',
@@ -61,14 +48,6 @@ const SOURCES: Record<SootheSoundKey, { zh: string; en: string }> = {
   'slow.llm': {
     zh: 'bundle:soothe_slow_llm_zh.mp3',
     en: 'bundle:soothe_slow_llm_en.mp3',
-  },
-  'slow.asr': {
-    zh: 'bundle:soothe_slow_asr_zh.mp3',
-    en: 'bundle:soothe_slow_asr_en.mp3',
-  },
-  'slow.tts': {
-    zh: 'bundle:soothe_slow_tts_zh.mp3',
-    en: 'bundle:soothe_slow_tts_en.mp3',
   },
   'wake.ack': {
     zh: 'bundle:greeting_zh.mp3',

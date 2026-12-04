@@ -56,7 +56,7 @@ export class SherpaKws implements IKws {
   async start(): Promise<void> {
     if (this.runningFlag) return;
     const kws = loadKws();
-    if (!kws) throw new Error(t('error.kwsUnavailable'));
+    if (!kws) throw new Error('KWS module unavailable');
 
     const res = await kws.init({
       modelDir: this.modelPath,
@@ -73,7 +73,7 @@ export class SherpaKws implements IKws {
         tokens: 'tokens.txt',
       },
     });
-    if (!res.success) throw new Error(res.error || t('error.kwsInit'));
+    if (!res.success) throw new Error(res.error || 'KWS init failed');
     this.runningFlag = true;
   }
 

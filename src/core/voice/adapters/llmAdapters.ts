@@ -18,7 +18,7 @@ export class ApiLlm implements ILlm {
 
   constructor(
     private readonly cfg: ApiEndpointConfig,
-    private readonly timeoutMs = 12000,
+    private readonly timeoutMs = 30000,
   ) {}
 
   async generate(
@@ -54,14 +54,14 @@ export class ApiLlm implements ILlm {
           if (xhr.status < 200 || xhr.status >= 300) { finish(); reject(new Error(`LLM API ${xhr.status}: ${xhr.responseText}`)); return; }
           const data = JSON.parse(xhr.responseText) as { choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }> };
           const full = data.choices?.[0]?.message?.content ?? data.choices?.[0]?.delta?.content ?? '';
-          if (!full) { finish(); reject(new Error(t('error.llmEmpty'))); return; }
+          if (!full) { finish(); reject(new Error('LLM returned empty content')); return; }
           onToken(full);
           finish();
           resolve(full);
         } catch (e) { finish(); reject(e); }
       };
       xhr.onerror = () => { if (!settled) { finish(); reject(new Error('LLM 网络错误')); } };
-      xhr.ontimeout = () => { if (!settled) { finish(); reject(new Error(t('error.llmTimeout'))); } };
+      xhr.ontimeout = () => { if (!settled) { finish(); reject(new Error('LLM timeout')); } };
       // 打断支持
       if (signal) {
         const onAbort = () => { if (!settled) { xhr.abort(); finish(); reject(new Error('Aborted')); } };

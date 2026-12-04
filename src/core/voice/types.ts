@@ -64,6 +64,8 @@ export interface IVad {
   onSpeechEnd(cb: (segment: Int16Array) => void): void;
   /** 插话模式：提高阈值、多帧确认，过滤 TTS 残留回声（可选） */
   setBargeInMode?(on: boolean): void;
+  /** 新一轮开始前重置缓冲/状态，避免上一轮的音频/计时残留影响识别（可选） */
+  reset?(): void;
 }
 
 /** 语音识别适配器（端侧或 API） */

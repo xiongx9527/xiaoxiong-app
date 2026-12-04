@@ -49,7 +49,7 @@ export function buildVoiceSession(): BuiltVoice {
     : new SherpaAsr(config.asr.sherpa?.modelType ?? 'zipformer', config.asr.sherpa?.modelDir);
   const tts = config.tts.backend === 'api' && config.tts.api
     ? new ApiTts(config.tts.api, async (uri) => {
-      if (!remoteTtsPlayer) throw new Error(t('error.ttsPlayerMissing'));
+      if (!remoteTtsPlayer) throw new Error('TTS player not injected');
       await remoteTtsPlayer(uri);
     })
     : config.tts.backend === 'system'

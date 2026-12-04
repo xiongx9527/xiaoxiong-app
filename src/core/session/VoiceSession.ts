@@ -12,7 +12,7 @@ import type {
   AiContext,
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
-import { t } from '../i18n';
+import { t, getLocale } from '../i18n';
 import { config } from '../../config';
 import { withRetry } from '../utils/retry';
 import { splitIntoSentences } from '../voice/modelPaths';
@@ -23,7 +23,6 @@ import { IdleExitMonitor } from './idleExit';
 import { isBargeInEnabled, getBargeInQueueLength } from '../bargeInConfig';
 import { isAutoExitEnabled } from '../autoExitConfig';
 import { getLlmConfig } from '../llmConfig';
-import { getVadConfig } from '../vadConfig';
 import { StreamingAsr } from '../voice/adapters/streamingAsr';
 import { setTtsPlaybackCallbacks } from '../voice/adapters/ttsAdapters';
 import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
@@ -38,6 +37,10 @@ import {
 } from '../audio/audioSession';
 
 type Phase = 'preparing' | 'failed' | 'idle' | 'wake' | 'listening' | 'thinking' | 'answering' | 'done';
+
+/** debug：最后一段实际送给 TTS 的文本（验证温度/数字读法） */
+let lastSpokenText = '';
+export function getLastSpokenText(): string { return lastSpokenText; }
 
 /** 播报结束后的回声静默窗：TTS 尾音+扬声器残留需要时间消散，期间不喂 VAD/ASR */
 const ECHO_GUARD_MS = 1500;
@@ -68,7 +71,6 @@ export class VoiceSession {
   private static readonly ASR_SILENCE_MS = 1500; // 距最后一条 partial 这么久没新结果 → 说完了
   private currentReply = '';    // 当前播报文本：用于过滤「播报声被识别成插话」的回声
   private echoClearTimer: ReturnType<typeof setTimeout> | null = null; // 延迟清除比对基准，覆盖播报结束后的尾音
-  private lastAsrErrorPromptAt = 0; // ASR 错误语音提示节流（避免重连刷屏时反复播）
 
   /**
    * 判断识别文字是否是「播报声回声」：仅在播报结束后的静默窗内、且与刚播报文本整句高度一致才丢弃。
@@ -88,10 +90,8 @@ export class VoiceSession {
   /**
    * 两段慢提示：
    * - llmSlow：「让我想想」——完成识别 → 开始吐字
-   * - ttsSlow：「马上说给你听」——开始吐字 → 开始播报
    */
   private llmSlowCancel: (() => void) | null = null;
-  private ttsSlowCancel: (() => void) | null = null;
 
   /** 完成识别后启动：等 LLM 开始吐字（受慢提示开关控制，时间可配） */
   private startLlmSlow(): void {
@@ -105,30 +105,9 @@ export class VoiceSession {
     this.llmSlowCancel = null;
   }
 
-  /** LLM 开始吐字后启动：等播报开始 */
-  private startTtsSlow(): void {
-    this.stopTtsSlow();
-    this.ttsSlowCancel = this.slowPrompt('soothe.slow.tts', config.slowPromptMs?.tts, 'slow.tts');
-  }
-  private stopTtsSlow(): void {
-    this.ttsSlowCancel?.();
-    this.ttsSlowCancel = null;
-  }
-
   /** 停止所有慢提示（打断/报错/播报结束时） */
   private stopThinkingSlow(): void {
     this.stopLlmSlow();
-    this.stopTtsSlow();
-  }
-
-  /** ASR 失败提示：一轮只播一次（10s 节流），连接错误与识别失败共用，避免播多遍 */
-  private promptAsrFailure(): void {
-    // VAD 设置可关闭识别失败提示（默认开）
-    if (!getVadConfig().failurePromptEnabled) return;
-    const now = Date.now();
-    if (now - this.lastAsrErrorPromptAt < 10000) return;
-    this.lastAsrErrorPromptAt = now;
-    this.playPrompt('soothe.asr', undefined, 'asr.failed');
   }
 
   /** 回答/播报流程进行中：为 true 时不安排「还在吗」（避免正在回答却提示还在吗） */
@@ -407,7 +386,7 @@ export class VoiceSession {
         }
       },
       onDisconnected: () => {
-        // 服务端空闲断开（非主动 finish）：立即重建连接，避免下次说话喂进死连接识别不了。
+        // 服务端空闲断开（非主动 finish）：重建连接，避免下次说话喂进死连接识别不了。
         if (this.streamingAsr === sasr) {
           this.streamingAsr = null;
           if (!this.disposed) this.ensureStreamingAsr();
@@ -457,6 +436,8 @@ export class VoiceSession {
     // 音频会话失败不应阻断监听（configureAudioSession 是可选增强）
     try { await configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
     this.components.asr.reset();
+    // 新一轮开始：重置 VAD 缓冲/计时，避免上一轮残留（buffer 积压、mergeTimer）影响本轮识别
+    this.components.vad.reset?.();
     startFeedRecord(); // 诊断：开始记录本轮喂给 ASR 的音频
     // 新一轮开始：取消上一轮残留的 ASR 静默兜底，避免旧定时把新草稿误定稿
     if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
@@ -561,11 +542,10 @@ export class VoiceSession {
     this.emit('bargeIn');
     // 打断播放：报告给 aec3（未启用则 no-op），否则 aec3 会误以为还在播、压住近端
     stopPlaybackEcho();
-    // 异步清理放后台，不阻塞状态切换
-    void Promise.all([
-      this.components.tts.stop(),
-      releaseAudioSession(),
-    ]).catch(() => {});
+    // 异步清理放后台，不阻塞状态切换。
+    // 关键：打断/退下后不能 deactivate 音频会话——麦克风采集（AudioQueue）依赖会话 active，
+    // deactivate 后 KWS 收不到音频，喊「你好小熊」再也唤不醒。只停 TTS，会话保持 active。
+    void this.components.tts.stop().catch(() => {});
   }
 
   /**
@@ -637,17 +617,124 @@ export class VoiceSession {
    */
   /** TTS 播报文本清洗：去掉 emoji / 特殊符号，避免 TTS 把它们读成奇怪音色或杂音。
    *  屏幕文字（llmDelta）保留原样，只有送 TTS 的文本清洗。 */
+  /**
+   * 常用单位/符号转中文读法（在字符白名单过滤前调用）：
+   * 字母类单位（m/s、kg、pH…）白名单会放行，TTS 会读成「m斜杠s」「k g」；符号类（±×≈√）会被过滤。
+   * 统一转成中文，数字+单位整体替换，保证读数自然。按「长单位优先」顺序，避免短单位先替换破坏长单位。
+   */
+  private normalizeUnits(text: string): string {
+    const isEn = getLocale().startsWith('en');
+    // 英文环境：字母单位本就可读（m/s、kg 英文 TTS 能念），只需处理会被静默吞掉的符号
+    // （±×÷≈√ 等）与化学式下标，避免读成奇怪的字母。
+    if (isEn) {
+      return text
+        .replace(/≈/g, ' approximately ').replace(/≠/g, ' not equal to ')
+        .replace(/≤/g, ' less than or equal to ').replace(/≥/g, ' greater than or equal to ')
+        .replace(/×/g, ' times ').replace(/÷/g, ' divided by ')
+        .replace(/±/g, ' plus or minus ').replace(/∓/g, ' minus or plus ')
+        .replace(/∑/g, ' sum of ').replace(/∫/g, ' integral of ')
+        .replace(/√/g, ' square root of ').replace(/∞/g, ' infinity ')
+        .replace(/²/g, ' squared ').replace(/³/g, ' cubed ')
+        .replace(/CO₂/g, ' carbon dioxide ').replace(/CO2/g, ' carbon dioxide ')
+        .replace(/O₂/g, ' oxygen ').replace(/O2/g, ' oxygen ')
+        .replace(/H₂O/g, ' water ').replace(/H2O/g, ' water ')
+        .replace(/℃/g, ' degrees Celsius ')
+        .replace(/%/g, ' percent ');
+    }
+    // 中文环境：数字+单位整体转成中文读法，按「长单位优先」顺序
+    const withNumber: Array<[RegExp, string]> = [
+      [/([\d.]+)\s*m\/s²/g, '$1米每二次方秒'],
+      [/([\d.]+)\s*km\/h/g, '$1千米每小时'],
+      [/([\d.]+)\s*m\/s/g, '$1米每秒'],
+      [/([\d.]+)\s*kg\/m³/g, '$1千克每立方米'],
+      [/([\d.]+)\s*kg/g, '$1千克'],
+      [/([\d.]+)\s*mg/g, '$1毫克'],
+      [/([\d.]+)\s*km/g, '$1千米'],
+      [/([\d.]+)\s*cm/g, '$1厘米'],
+      [/([\d.]+)\s*mm/g, '$1毫米'],
+      [/([\d.]+)\s*㎡|m²/g, '$1平方米'],
+      [/([\d.]+)\s*m³/g, '$1立方米'],
+      [/([\d.]+)\s*kW·h|([\d.]+)\s*kWh/g, '$1千瓦时'],
+      [/([\d.]+)\s*kW/g, '$1千瓦'],
+      [/([\d.]+)\s*Ω/g, '$1欧姆'],
+      [/([\d.]+)\s*Hz/g, '$1赫兹'],
+      [/([\d.]+)\s*Pa/g, '$1帕'],
+      [/([\d.]+)\s*N/g, '$1牛'],
+      [/([\d.]+)\s*W/g, '$1瓦'],
+      [/([\d.]+)\s*V/g, '$1伏'],
+      [/([\d.]+)\s*A\b/g, '$1安'],
+      [/([\d.]+)\s*J\b/g, '$1焦'],
+      [/([\d.]+)\s*mol/g, '$1摩尔'],
+    ];
+    let out = text;
+    for (const [re, rep] of withNumber) out = out.replace(re, rep);
+    const symbols: Array<[RegExp, string]> = [
+      [/≈/g, '约等于'], [/≠/g, '不等于'], [/≤/g, '小于等于'], [/≥/g, '大于等于'],
+      [/×/g, '乘以'], [/÷/g, '除以'], [/±/g, '正负'], [/∓/g, '负正'],
+      [/∑/g, '求和'], [/∫/g, '积分'], [/√/g, '根号'], [/∞/g, '无穷大'], [/π/g, '派'],
+      [/→/g, '到'], [/←/g, '从'], [/↑/g, '上升'], [/↓/g, '下降'],
+      [/ⁿ/g, '的n次方'], [/²/g, '的平方'], [/³/g, '的立方'],
+    ];
+    for (const [re, rep] of symbols) out = out.replace(re, rep);
+    out = out
+      .replace(/CO₂/g, '二氧化碳').replace(/CO2/g, '二氧化碳')
+      .replace(/O₂/g, '氧气').replace(/O2/g, '氧气')
+      .replace(/H₂O/g, '水').replace(/H2O/g, '水')
+      .replace(/NaCl/g, '氯化钠')
+      .replace(/pH\s*=?\s*([\d.]+)/gi, '酸碱度$1');
+    out = out
+      .replace(/\bm\/s\b/g, '米每秒').replace(/\bkm\/h\b/g, '千米每小时')
+      .replace(/\bkg\b/g, '千克').replace(/\bmg\b/g, '毫克')
+      .replace(/\bkW\b/g, '千瓦').replace(/\bΩ\b/g, '欧姆');
+    return out;
+  }
+
+  /** 送进 TTS 前的文本清洗（移植 app-product 的 sanitizeForSpeech）：
+   *  - 数字小数点明确读成「点」：TTS 引擎对 "18.1" 的 "." 常静默忽略，读成「十八 一」丢小数点
+   *    （0.03、温度小数等场景都因此读错）；
+   *  - 去 HTML/Markdown/URL/路径，字符白名单兜底，避免念出标签、链接；
+   *  - 只剩标点时返回空，避免送 TTS 合成失败。 */
   private cleanForTts(text: string): string {
-    return text
-      .replace(/[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D]/gu, '') // emoji + 变体选择符 + ZWJ
-      .replace(/[「」『』【】《》（）()\[\]{}]/g, ' ') // 括号类换成空格（TTS 会读出来）
-      .replace(/\s+/g, ' ')
-      .trim();
+    const SPEAKABLE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{L}\p{N}，。！？、；：「」『』（）,.!?;:'"() -]/u;
+    // 先转常用单位/符号（在白名单过滤前，否则符号被过滤、字母单位被读成字母）
+    let out = this.normalizeUnits(text)
+      .replace(/[\p{Extended_Pictographic}\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D]/gu, '') // emoji
+      .replace(/<\s*(script|style)\b[\s\S]*?<\s*\/\s*\1\s*>/gi, ' ')
+      .replace(/<\/?(br|div|p|li|ul|ol|tr|td|th|h[1-6]|section|article|blockquote|pre)\b[^>]*>/gi, ' ')
+      .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+      .replace(/<\/?[a-zA-Z][^>]*$/g, ' ') // 流式切一半的残留标签
+      .replace(/```[a-zA-Z0-9+#-]*/g, ' ')
+      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+      .replace(/https?:\/\/\S+/gi, ' ')
+      .replace(/&[a-zA-Z#0-9]+;/g, ' ')
+      .replace(/^[ \t]*>[ \t]?/gm, '')
+      .replace(/^[ \t]*[-*+][ \t]+/gm, '')
+      .replace(/^[ \t]*([-*_])\1{2,}[ \t]*$/gm, '')
+      .replace(/【《》（）()\[\]{}】/g, ' ') // 括号类换成空格
+      // 温度/百分比符号：中文环境转中文读法（符号不在白名单会被过滤或读成字母）；
+      // 英文环境 normalizeUnits 已转英文读法，这里只补 °（度数）
+      .replace(/°\s*[CF]|℃/gi, getLocale().startsWith('en') ? ' degrees Celsius ' : '摄氏度')
+      .replace(/°/g, getLocale().startsWith('en') ? ' degrees ' : '度')
+      .replace(/(\d+(?:\.\d+)?)\s*%/g, getLocale().startsWith('en') ? '$1 percent ' : '百分之$1')
+      .replace(/%/g, getLocale().startsWith('en') ? ' percent ' : '百分之')
+      .replace(/\s+/g, ' ');
+    // 字符白名单
+    let speakable = '';
+    for (const ch of out) if (SPEAKABLE.test(ch)) speakable += ch;
+    out = speakable;
+    // 关键：小数点明确读成「点」，否则 TTS 引擎忽略 "." →「十八 一」而非「十八点一」
+    out = out.replace(/(\d)\.(\d)/g, '$1点$2');
+    out = out.replace(/\s+/g, ' ').trim();
+    // 只剩标点 → 返回空，不送 TTS
+    if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{L}\p{N}]/u.test(out)) return '';
+    return out;
   }
 
   private speak(text: string): void {
     const gen = this.generation;
     const spoken = this.cleanForTts(text);
+    lastSpokenText = spoken; // debug：记录最后一段实际送给 TTS 的文本
     if (!spoken) return; // 全是 emoji/符号：不播报
     // 合成开始就喂狗：合成本身可达 7s+，多句串行时不该把下一段合成时间算进超时
     this.feedTtsWatchdog();
@@ -751,6 +838,8 @@ export class VoiceSession {
       .trim();
     if (gen !== this.generation || !text) return;
     this.emit('asrFinal', text);
+    this.components.vad.reset?.(); // 定稿后清 VAD 缓冲，尾音不带进下一轮
+    this.speechActive = false;
     // 关 WS、进 LLM、重建
     this.streamingAsr?.close();
     this.streamingAsr = null;
@@ -785,7 +874,6 @@ export class VoiceSession {
 
     // ── ASR：必须等服务端定稿（task-finished）拿完整文本，绝不把中间部分句给 LLM ──
     // 增量帧 streamPartial 只是草稿（可能不完整），定稿帧才是完整句子。所以等 finish。
-    const clearAsrSlow = this.slowPrompt('soothe.slow.asr', config.slowPromptMs?.asr, 'slow.asr');
     let text = '';
     try {
       if (this.streamingAsr) {
@@ -805,7 +893,6 @@ export class VoiceSession {
       this.asrDiag = { ...this.asrDiag, segLen: this.lastSegmentLen, ws: text.slice(0, 24) };
     } catch { text = this.streamPartial.trim(); }
     void finishFeedRecord(); // 诊断：把本轮喂给 ASR 的音频写成 WAV，路径显示到 debug 面板
-    clearAsrSlow();
     // 去掉残留的唤醒词前，先用原始文本判断是否是唤醒词（播报期 ASR 兜底打断）。
     // 之前在 replace 之后判断，唤醒词已被删掉，永远判不出来——这才是打断失败的真正原因。
     if (this.currentIsBargeIn && this.isWakeWordInText(text)) {
@@ -850,6 +937,9 @@ export class VoiceSession {
     // VAD 静音路径定稿：清掉 ASR 静默兜底定时器，防止稍后二次定稿
     if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.emit('asrFinal', text); // 显示识别到的文字
+    // 定稿后清 VAD 缓冲/计时 + 复位 speechActive：本轮音频已全部提交，残留状态不该带进下一轮
+    this.components.vad.reset?.();
+    this.speechActive = false;
     // 最后一次采集静音达到上限 → 定稿：关掉本轮 WS，进 LLM，重建 WS 准备下一轮
     this.streamingAsr?.close();
     this.streamingAsr = null;
@@ -900,7 +990,7 @@ export class VoiceSession {
     this.startLlmSlow();
     try {
       this.emit('llmStart');
-      if (!aiHandler && !llm) throw new Error(t('error.gatewayNotReady'));
+      if (!aiHandler && !llm) throw new Error('AI gateway not ready');
 
       // ── LLM：超时(默认12s) + 重试 + 失败安抚（语音） ──
       // 不能等底层 30s 默认超时：超过阈值即判失败安抚，不让用户干等
@@ -918,7 +1008,7 @@ export class VoiceSession {
             },
           ),
           new Promise<string>((_, rej) => setTimeout(() => {
-            const e = new Error(t('error.llmTimeout'));
+            const e = new Error('LLM timeout');
             e.name = 'TimeoutError';
             rej(e);
           }, timeoutMs)),
@@ -996,11 +1086,12 @@ export class VoiceSession {
       signal,
       emit: (e: VoiceEvent) => {
         // LLM 第一次吐字：停「让我想想」，启「马上说给你听」（开始吐字→开始播报）
-        if (e.type === 'llmDelta') { this.stopLlmSlow(); this.startTtsSlow(); }
+        if (e.type === 'llmDelta') this.stopLlmSlow();
         this.listeners.forEach(cb => cb(e));
       },
-      // 工具调用在网关执行；RN 侧不持有 ToolRegistry
-      callTool: async () => { throw new Error(t('error.toolOnRn')); },
+      // 工具由 Agent 直接调 toolkit 里的 tool.call()（见 RnAiHandler 的 createLocalToolkit），
+      // 这个回调是 AiHandler 类型占位，正常不会被调用。
+      callTool: async () => { throw new Error('Tool execution not available on RN'); },
       // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
       onSentence: (sentence: string) => {
         this._sentenceFromHandler = true;
@@ -1046,7 +1137,8 @@ export class VoiceSession {
     this.stopThinkingSlow(); // 播报真正结束，停止累加的「思考中」慢提示
     this.components.vad.setBargeInMode?.(false); // 退出插话模式，恢复常规 VAD 灵敏度
     this.paused = false;
-    void releaseAudioSession();
+    // 不 deactivate 音频会话：麦克风采集/KWS 需要全程保持 active，
+    // 每轮播报结束就关会话会导致之后唤不醒、识别不了。
     // 播报超时跳过时不清定稿队列，保留「我说」内容；正常播完才出队
     if (emitEnd) this.emit('ttsEnd');
     // 播报结束 → 回答流程完成，统一由 completeAnswer 监督出栈/回听态

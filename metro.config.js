@@ -38,6 +38,11 @@ const config = {
       if (moduleName === 'gray-matter') {
         return { type: 'sourceFile', filePath: path.join(shimDir, 'gray-matter.js') };
       }
+      // MCP SDK 的 index 导出了 stdio client（依赖 node:process/stream），RN 只用 streamable-http，
+      // 把 stdio.js 映射成空实现，避免 Metro 解析 node: 内置模块失败。
+      if (moduleName.endsWith('stdio.js')) {
+        return { type: 'sourceFile', filePath: path.join(shimDir, 'mcp-stdio-empty.js') };
+      }
       return context.resolveRequest(context, moduleName, platform);
     },
   },

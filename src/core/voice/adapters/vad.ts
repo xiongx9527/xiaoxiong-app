@@ -59,6 +59,16 @@ export class SileroVad implements IVad {
     if (this.mergeTimer) { clearTimeout(this.mergeTimer); this.mergeTimer = null; }
   }
 
+  /** 新一轮开始前重置：清掉上一轮残留的 buffer/定稿计时/状态，避免影响本轮识别 */
+  reset(): void {
+    this.buffer = [];
+    this.clearSegments();
+    this.voiced = false;
+    this.silenceMs = 0;
+    this.voicedMs = 0;
+    this.voiceFrames = 0;
+  }
+
   async start(): Promise<void> {
     this.running = true;
     this.buffer = [];
@@ -107,9 +117,11 @@ export class SileroVad implements IVad {
 
     const chunkMs = (pcm.length / 16000) * 1000; // 本块时长
     if (isVoiced) {
-      // 只有确认说话（voiced）才清零静音计时；未确认的零星单帧噪音不清零，
-      // 否则 silenceMs 被反复重置、永远到不了 PAUSE_MS → segment 不提交、speechActive 卡住。
+      // 只有确认说话（voiced）才清零静音计时。未确认的单帧噪音（isVoiced=true 但 voiced=false）
+      // 必须继续累加 silenceMs，否则静音计时冻结、submitSegment 永不触发 → buffer 无限积压
+      // （真机实测 buf 攒到 32708 帧、识别困难）。
       if (this.voiced) this.silenceMs = 0;
+      else this.silenceMs += chunkMs; // 未确认：按静音累加，让积压段尽快提交
       this.voicedMs += chunkMs;
       this.voiceFrames++;
       // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
@@ -128,7 +140,9 @@ export class SileroVad implements IVad {
       // 之前只 push isVoiced 帧，确认后的静音帧不进 buffer，导致 buffer 空、静音提交分支
       // （要求 buffer.length>0）永不触发 → voiced 卡住、不给 LLM。
       if (this.voiced || isVoiced) {
-        this.buffer.push(pcm);
+        // 未确认（voiced=false）时零星噪音帧不进 buffer：否则 buffer 无限积压、识别困难。
+        // 真实语音开头前 3 帧会进 buffer（voiceFrames 确认前也 push），不丢字。
+        if (this.voiced || this.buffer.length < 30) this.buffer.push(pcm);
         // 兜底：确认说话后若持续说话/噪音抖动，静音窗口会被反复清零、永不 submit。
         // 超过 3s 强制提交，保证 speechEnd 一定触发。
         if (this.voiced && this.voicedMs >= 3000) this.submitSegment();
@@ -149,7 +163,14 @@ export class SileroVad implements IVad {
       // 清 buffer 就丢字。开头帧全部保留，噪音由服务端 VAD 过滤。
     }
     // 静音超时后回到未说话状态（等待下一次高阈值确认）
-    if (this.voiced && this.silenceMs >= SileroVad.SUBMIT_MS) this.voiced = false;
+    // 必须配对触发 speechEnd：否则上层 speechActive 卡 true → idleExit「还在吗」永不计时。
+    if (this.voiced && this.silenceMs >= SileroVad.SUBMIT_MS) {
+      this.voiced = false;
+      if (this.buffer.length === 0 && this.pendingSegment.length === 0 && !this.mergeTimer) {
+        this.silenceMs = 0;
+        this.endCb?.(new Int16Array(0));
+      }
+    }
     this.native?.feedAudio?.(pcm);
     // 返回「可能是人声」：已确认说话中，或当前帧超阈值就喂（不丢开头的「你好」）。
     // 干扰过滤主要靠 device-playing 门控 + echo guard，不靠这里卡帧数（否则丢字）。

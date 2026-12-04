@@ -1,0 +1,22 @@
+/**
+ * 本地工具箱（定位 + 时间）：参照 app-product 的 createToolkit 设计，用 AgentScope Toolkit 注册。
+ * 工具在 RN 本地执行、数据取自设备；远程 MCP/skill 后续再接。
+ */
+import { Toolkit } from '@agentscope-ai/agentscope/tool';
+import type { Tool } from '@agentscope-ai/agentscope/tool';
+import { createCurrentLocationTool, createReverseGeocodeTool } from './locationTool';
+import { createCurrentTimeTool } from './timeTool';
+
+export { createCurrentLocationTool, createReverseGeocodeTool, LOCATION_TOOL_NAME, REVERSE_GEOCODE_TOOL_NAME } from './locationTool';
+export { createCurrentTimeTool, TIME_TOOL_NAME } from './timeTool';
+
+/** 创建当前会话可用的本地工具箱；builtins 配置可分别关闭定位/时间。 */
+export function createLocalToolkit(builtins?: { location?: boolean; time?: boolean }): Toolkit {
+  const tools: Tool[] = [];
+  if (builtins?.location !== false) {
+    tools.push(createCurrentLocationTool() as unknown as Tool);   // 经纬度（天气/附近用）
+    tools.push(createReverseGeocodeTool() as unknown as Tool);    // 经纬度→地名（「我在哪」用）
+  }
+  if (builtins?.time !== false) tools.push(createCurrentTimeTool() as unknown as Tool);
+  return new Toolkit({ tools });
+}

@@ -4,6 +4,8 @@
 
 // AgentScope 依赖 crypto.randomUUID()，RN Hermes 没有，必须最早注入 polyfill
 import './shims/crypto';
+// RN/Hermes 没有全局 ReadableStream，expo fetch 层需要，注入极简 shim（无外部依赖，不会崩）
+import './shims/webStreams';
 
 import { AppRegistry } from 'react-native';
 
