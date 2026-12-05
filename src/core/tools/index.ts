@@ -7,10 +7,13 @@ import type { Tool } from '@agentscope-ai/agentscope/tool';
 import { createCurrentLocationTool, createReverseGeocodeTool } from './locationTool';
 import { createCurrentTimeTool } from './timeTool';
 import { createShowDataListTool } from './dataListTool';
+import { createReadSkillTool } from './skillTool';
 import { createOAuthLoginTool } from '../auth/oauthFlow';
+import { config } from '../../config';
 
 export { createCurrentLocationTool, createReverseGeocodeTool, LOCATION_TOOL_NAME, REVERSE_GEOCODE_TOOL_NAME } from './locationTool';
 export { createCurrentTimeTool, TIME_TOOL_NAME } from './timeTool';
+export { createReadSkillTool, READ_SKILL_TOOL_NAME } from './skillTool';
 
 /** 创建当前会话可用的本地工具箱；builtins 配置可分别关闭定位/时间。 */
 export function createLocalToolkit(builtins?: { location?: boolean; time?: boolean }): Toolkit {
@@ -24,5 +27,7 @@ export function createLocalToolkit(builtins?: { location?: boolean; time?: boole
   tools.push(createShowDataListTool() as unknown as Tool);
   // 系统工具：OAuth 登录（问数等工具需要用户授权时调用）
   tools.push(createOAuthLoginTool() as unknown as Tool);
+  // 远程 skill 正文读取：本地意图匹配未命中时由 LLM 自行读正文（未配置 skill 服务则不注册）
+  if (config.remoteSkills) tools.push(createReadSkillTool() as unknown as Tool);
   return new Toolkit({ tools });
 }

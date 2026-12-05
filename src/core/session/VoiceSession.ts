@@ -16,7 +16,7 @@ import { DEFAULT_SESSION_CONFIG } from '../voice/types';
 import { t, getLocale } from '../i18n';
 import { config } from '../../config';
 import { withRetry } from '../utils/retry';
-import { splitIntoSentences } from '../voice/modelPaths';
+import { splitIntoSentences, firstSegmentCut } from '../voice/modelPaths';
 import { startFeedRecord, pushFeedChunk, finishFeedRecord, getFeedRecordPath } from '../voice/adapters/feedRecorder';
 import { getWakeConfig } from './wakeConfig';
 import { IdleExitMonitor } from './idleExit';
@@ -632,6 +632,11 @@ export class VoiceSession {
         .replace(/±/g, ' plus or minus ').replace(/∓/g, ' minus or plus ')
         .replace(/∑/g, ' sum of ').replace(/∫/g, ' integral of ')
         .replace(/√/g, ' square root of ').replace(/∞/g, ' infinity ')
+        // 这些符号不在 SPEAKABLE 白名单里，英文分支若不转成英文读法会被直接吞掉（中文分支有对应处理）
+        .replace(/π/g, ' pi ')
+        .replace(/→/g, ' to ').replace(/←/g, ' from ').replace(/↑/g, ' up ').replace(/↓/g, ' down ')
+        .replace(/ⁿ/g, ' to the nth power ')
+        .replace(/㎡/g, ' square meters ')
         .replace(/²/g, ' squared ').replace(/³/g, ' cubed ')
         .replace(/CO₂/g, ' carbon dioxide ').replace(/CO2/g, ' carbon dioxide ')
         .replace(/O₂/g, ' oxygen ').replace(/O2/g, ' oxygen ')
@@ -721,8 +726,9 @@ export class VoiceSession {
     let speakable = '';
     for (const ch of out) if (SPEAKABLE.test(ch)) speakable += ch;
     out = speakable;
-    // 关键：小数点明确读成「点」，否则 TTS 引擎忽略 "." →「十八 一」而非「十八点一」
-    out = out.replace(/(\d)\.(\d)/g, '$1点$2');
+    // 关键：小数点明确读出，否则 TTS 引擎忽略 "." →「十八 一」而非「十八点一」
+    // 中文读「点」；英文读 " point "（英文 TTS 虽能读 "."，显式写出更稳，且与中文分支对称）
+    out = out.replace(/(\d)\.(\d)/g, getLocale().startsWith('en') ? '$1 point $2' : '$1点$2');
     out = out.replace(/\s+/g, ' ').trim();
     // 只剩标点 → 返回空，不送 TTS
     if (!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{L}\p{N}]/u.test(out)) return '';
@@ -964,10 +970,12 @@ export class VoiceSession {
         buffer = remaining;
         this.ttsFirstSegmentDone = true;
       } else if (!this.ttsFirstSegmentDone && [...buffer].length >= VoiceSession.TTS_FIRST_CHARS) {
-        // 还没遇到标点、已满5字：切5字让首播快，剩余继续攒
+        // 还没遇到标点、已满5字：切5字让首播快，剩余继续攒。
+        // 切点避开数字/小数点内部（否则「7.9」被切成「7.」+「9」会读错）
         const chars = [...buffer];
-        this.speak(chars.slice(0, VoiceSession.TTS_FIRST_CHARS).join(''));
-        buffer = chars.slice(VoiceSession.TTS_FIRST_CHARS).join('');
+        const cut = firstSegmentCut(chars, VoiceSession.TTS_FIRST_CHARS);
+        this.speak(chars.slice(0, cut).join(''));
+        buffer = chars.slice(cut).join('');
         this.ttsFirstSegmentDone = true;
       }
       // 否则（无标点且<5字）：继续攒，不动 buffer

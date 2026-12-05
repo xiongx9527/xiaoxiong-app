@@ -13,6 +13,7 @@ import { Linking } from 'react-native';
 import { z } from 'zod';
 import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader } from '../tools/mcpTool';
 import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
+import { t } from '../i18n';
 
 export const OAUTH_CALLBACK_SCHEME = 'xiaoxiongapp://oauth/callback';
 // 工具名由动态发现获得（不写死具体工具名/前缀）
@@ -60,7 +61,7 @@ async function doOAuthLogin(): Promise<string> {
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
       const authorizeTool = await findMcpTool('oauth_authorize_url');
       const exchangeTool = await findMcpTool('oauth_exchange_code');
-      if (!authorizeTool || !exchangeTool) return '授权服务暂不可用，请稍后再试。';
+      if (!authorizeTool || !exchangeTool) return t('oauth.serviceUnavailable');
 
       // 1. 拿授权地址（服务端返回 MCP content[0].text，是 JSON 字符串，需解析两层）
       const raw = await callMcpToolDirect(authorizeTool, {});
@@ -68,15 +69,15 @@ async function doOAuthLogin(): Promise<string> {
       try {
         const outer = JSON.parse(raw);
         info = outer.content?.[0]?.text ? JSON.parse(outer.content[0].text) : outer;
-      } catch { return '获取授权地址失败，请稍后再试。'; }
+      } catch { return t('oauth.getUrlFailed'); }
       const authorizeUrl = typeof info.authorizeUrl === 'string' ? info.authorizeUrl : '';
-      if (!authorizeUrl) return '获取授权地址失败，请稍后再试。';
+      if (!authorizeUrl) return t('oauth.getUrlFailed');
       // token 请求头名由服务端提供（如 X-SQLBOT-TOKEN），不写死在客户端
       const tokenHeader = typeof info.tokenHeader === 'string' && info.tokenHeader.trim() ? info.tokenHeader.trim() : null;
 
       // 2. 等待回调（在打开浏览器前注册 pending，避免回调丢失）
       const callback = new Promise<string>((resolve, reject) => {
-        const timer = setTimeout(() => { pending = null; reject(new Error('授权超时')); }, 120000);
+        const timer = setTimeout(() => { pending = null; reject(new Error(t('oauth.timeout'))); }, 120000);
         pending = { resolve, reject, timer };
       });
 
@@ -87,7 +88,7 @@ async function doOAuthLogin(): Promise<string> {
       let code: string; let state: string | undefined;
       try {
         const r = JSON.parse(await callback); code = r.code; state = r.state;
-      } catch { return '授权未完成或超时，请稍后再试。'; }
+      } catch { return t('oauth.incomplete'); }
 
       // 5. code 换 token
       const tokenRaw = await callMcpToolDirect(exchangeTool, { code, state });
@@ -95,9 +96,9 @@ async function doOAuthLogin(): Promise<string> {
       try {
         const outer = JSON.parse(tokenRaw);
         tokenInfo = outer.content?.[0]?.text ? JSON.parse(outer.content[0].text) : outer;
-      } catch { return '授权成功但获取凭据失败，请重试。'; }
+      } catch { return t('oauth.credentialFailed'); }
       const token = typeof tokenInfo.access_token === 'string' ? tokenInfo.access_token : '';
-      if (!token) return '授权成功但获取凭据失败，请重试。';
+      if (!token) return t('oauth.credentialFailed');
 
       // 6. 存 token + header 名 + 注入 MCP
       await saveOAuthToken('askdata', token);
@@ -106,14 +107,14 @@ async function doOAuthLogin(): Promise<string> {
         await saveOAuthTokenHeader('askdata', tokenHeader);
         setMcpOAuthTokenHeader(tokenHeader);
       }
-  return '授权成功，已按你的账号权限登录。';
+  return t('oauth.success');
 }
 
 /** 本地系统工具：oauth_login —— LLM 发现需要授权时调用 */
 export function createOAuthLoginTool() {
   return {
     name: 'oauth_login',
-    description: '当用户数据工具返回需要授权（401/auth_required/未授权）时调用，启动浏览器让用户登录授权。授权完成后自动继续。',
+    description: t('tool.oauthLogin'),
     inputSchema: z.object({}),
     call: async (): Promise<string> => runOAuthLogin(),
   };

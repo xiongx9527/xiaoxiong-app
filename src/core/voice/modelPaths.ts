@@ -48,6 +48,23 @@ export function resolveModelPath(kind: ModelKind, name?: string): string {
 // 小数点占位符：保护 3.14 这类数字，避免把 "." 当句号切开（TTS 会读错）
 const DOT = '\u0001';
 
+/**
+ * 首段按字数切分时的切点：不能切在数字/小数点中间。
+ * 「温度是7.9度」按 5 字切会变成「温度是7.」+「9度」，播报读成「七点…九度」。
+ * 遇到切点在数字串内部（含小数点）就往前退，退到安全位置为止。
+ */
+export function firstSegmentCut(chars: string[], want: number): number {
+  let cut = Math.min(want, chars.length);
+  const isDigit = (c: string | undefined) => !!c && /[0-9]/.test(c);
+  while (
+    cut > 1 &&
+    (chars[cut - 1] === '.' || chars[cut] === '.' || (isDigit(chars[cut - 1]) && isDigit(chars[cut])))
+  ) {
+    cut -= 1;
+  }
+  return cut;
+}
+
 /** 按句切分：只按标点。处理英文标点、小数点、英文缩写、URL。 */
 export function splitIntoSentences(buffer: string): {
   ready: string[];

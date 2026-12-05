@@ -21,7 +21,7 @@ import { RnChatModel } from './RnChatModel';
 import { t, getLocale } from '../i18n';
 import { isThinkEnabled } from '../thinkConfig';
 import { createLocalToolkit } from '../tools';
-import { initRemoteMcp } from '../tools/mcpTool';
+import { initRemoteMcp, onMcpResourcesChanged } from '../tools/mcpTool';
 import {
   fetchSkillList, fetchSkillDetail, matchSkillsByText,
   skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix,
@@ -43,13 +43,21 @@ let skillListCache: SkillSummary[] = [];
 let skillListAt = 0;
 let skillListFetching: Promise<SkillSummary[]> | null = null;
 
+// 服务端推 resources/list_changed（skill 增删改）：让下次对话重新拉清单
+onMcpResourcesChanged(() => {
+  skillListAt = 0;
+  skillListCache = [];
+});
+
 /** 后台预热清单（App 启动时 fire-and-forget，不阻塞） */
 export function warmSkillCache(): void {
   const cfg = config.remoteSkills;
   if (!cfg || skillListFetching) return;
   setSkillGuidePrefix(t('ai.skillGuide'));
   skillListFetching = fetchSkillList(cfg.baseUrl, cfg.apiKey, cfg.retryCount ?? 2)
-    .then(list => { skillListCache = list; skillListAt = Date.now(); return list; })
+    // 空清单不更新时间戳：启动预热时 MCP 还没握手，REST 可能已下线；
+    // 保持 at=0 让首轮对话（MCP 已就绪）重新拉，而不是锁死 refreshMs
+    .then(list => { if (list.length) { skillListCache = list; skillListAt = Date.now(); } return list; })
     .catch(() => [])
     .finally(() => { skillListFetching = null; });
 }
@@ -59,6 +67,8 @@ async function loadSkillAddon(text: string): Promise<string> {
   const cfg = config.remoteSkills;
   if (!cfg) return '';
   const refreshMs = cfg.refreshMs ?? 300000;
+  // 每轮按当前语言刷新前缀：切语言后不必等清单过期（refreshMs）才生效
+  setSkillGuidePrefix(t('ai.skillGuide'));
 
   // 1. 清单：缓存优先，否则预热并最多等 2s
   if (Date.now() - skillListAt >= refreshMs) {
@@ -71,8 +81,9 @@ async function loadSkillAddon(text: string): Promise<string> {
   if (!skillListCache.length) return '';
 
   // 2. 正文：本地按 description 匹配，命中才调正文接口（未命中 0 token 开销）
+  const manifest = skillsToManifest(skillListCache, t('skill.manifestHint'));
   const matched = matchSkillsByText(text, skillListCache);
-  if (!matched.length) return skillsToManifest(skillListCache); // 只放清单，不放正文
+  if (!matched.length) return manifest; // 只放清单 + read_skill 提示，正文交给 LLM 自己读
 
   const timeout = new Promise<string>(r => setTimeout(() => r(''), 2000));
   const details = await Promise.race([
@@ -83,7 +94,7 @@ async function loadSkillAddon(text: string): Promise<string> {
     ...s,
     content: Array.isArray(details) ? (details[i] ?? '') : '',
   })).filter(s => s.content);
-  return full.length ? skillsToPromptAddon(full) : skillsToManifest(skillListCache);
+  return full.length ? skillsToPromptAddon(full) : manifest;
 }
 
 export function createRnAiHandler(): AiHandler | null {

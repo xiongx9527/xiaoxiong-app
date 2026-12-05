@@ -22,10 +22,10 @@ fi
 echo "==> [2/4] 同步统一配置"
 bash scripts/sync_app_config.sh
 
-echo "==> [3/4] Gradle 构建（$ANDROID_TASK）"
+echo "==> [3/4] Gradle 构建（${ANDROID_TASK}）"
 (cd android && ./gradlew "$ANDROID_TASK" $GRADLE_FLAGS)
 
-echo "==> [4/4] 收集产物（$BUILD_FORMAT）"
+echo "==> [4/4] 收集产物（${BUILD_FORMAT}）"
 SRC="$ROOT/android/app/build/outputs/$BUILD_FORMAT/release/app-release.$BUILD_FORMAT"
 if [[ ! -f "$SRC" ]]; then
   SRC="$(find "$ROOT/android/app/build/outputs/$BUILD_FORMAT" -name "*.$BUILD_FORMAT" -print -quit 2>/dev/null || true)"

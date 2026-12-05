@@ -79,7 +79,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const lastTapRef = useRef(0); // 防快速点击
   const ttsFailedRef = useRef(false); // 本轮 TTS 是否已失败（防止迟到 ttsEnd 把 failed 覆盖成 done）
-  const [diag, setDiag] = useState('初始化中…');
+  const [diag, setDiag] = useState(t('debug.initializing'));
   const [asrDown, setAsrDown] = useState(false);
   const [partialActive, setPartialActive] = useState(false); // 正在滚动识别文字：图标跟文字同帧
   const [orbStage, setOrbStage] = useState(''); // 调试：光球实际渲染的阶段
@@ -95,7 +95,7 @@ function App() {
   // 调试：定时刷新麦克风/KWS 统计
   useEffect(() => {
     if (!debug) return;
-    const t = setInterval(() => {
+    const diagTimer = setInterval(() => {
       const jsErr = (globalThis as { __LAST_JS_ERROR__?: string }).__LAST_JS_ERROR__;
       if (jsErr) {
         setDiag(`ERR:${jsErr.slice(0, 160)}`);
@@ -126,13 +126,13 @@ function App() {
         `ASR seg:${ad?.segLen ?? 0} fed:${ad?.fed ?? 0} fin:${ad?.finishes ?? 0}`,
         `ws:[${ad?.ws ?? ''}]`,
         `raw:${raws}`,
-        `idle:stage${idle?.stage ?? 0} 还在吗${stillS}s 退下${exitS}s can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
-        `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} cli${mcpDebug.clients}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
-        `SKILL:${remoteSkillDebug.count} [${remoteSkillDebug.names}]${remoteSkillDebug.error ? ' err:' + remoteSkillDebug.error : ''}`,
+        `idle:stage${idle?.stage ?? 0} ${t('debug.stillThere', { n: `${stillS}s` })} ${t('debug.idleExit', { n: `${exitS}s` })} can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
+        `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} res${mcpDebug.resources} cli${mcpDebug.clients}${mcpDebug.sessionId ? ' sid:' + mcpDebug.sessionId.slice(0, 8) : ''}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
+        `SKILL:${remoteSkillDebug.count}${remoteSkillDebug.source ? '(' + remoteSkillDebug.source + ')' : ''} [${remoteSkillDebug.names}]${remoteSkillDebug.error ? ' err:' + remoteSkillDebug.error : ''}`,
         `TTS:${getLastSpokenText().slice(0, 80)}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）
-    return () => clearInterval(t);
+    return () => clearInterval(diagTimer);
   }, [debug, orbStage, partialActive, asrDraft.length, phase]);
 
   // 后台网络检测（不影响业务）：断网时顶部提示，恢复自动清除
@@ -281,7 +281,7 @@ function App() {
       void startMic((pcm) => instance?.session.feedAudio(pcm)).then(ok => {
         if (!ok) setEvents(prev => [...prev, {
           type: 'error', sessionId: instance!.session.id,
-          timestamp: Date.now(), error: new Error('麦克风启动失败，请检查权限'),
+          timestamp: Date.now(), error: new Error(t('error.micStart')),
         }]);
       });
       void instance.session.start().then(() => setDiag(`session✓ mic✓ kws✓`)).catch(err => {
@@ -511,10 +511,10 @@ function App() {
         <TouchableOpacity
           style={[styles.gear, { backgroundColor: c.gearBg, borderColor: c.border }]}
           onPress={() => setSettingsOpen(true)}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          accessibilityLabel="设置"
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityLabel={t('settings.title')}
         >
-          <Text style={{ color: c.text, fontSize: fs(m.fontXl) }}>⚙</Text>
+          <Text style={{ color: c.text, fontSize: fs(m.fontLg) }}>⚙</Text>
         </TouchableOpacity>
       </View>
 
@@ -583,7 +583,8 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24 },
   header: { position: 'relative', height: 44 },
   networkBanner: { position: 'absolute', left: '25%', width: '50%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
-  gear: { position: 'absolute', left: 0, top: 0, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60
+  gear: { position: 'absolute', left: 4, top: 4, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },
   debugText: { position: 'absolute', left: 12, top: 20, width: 320, color: '#ff6b6b', fontSize: 9, textAlign: 'left', flexWrap: 'wrap' },

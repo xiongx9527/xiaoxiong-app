@@ -3,10 +3,11 @@
  *  1) get_current_location — 只返回设备经纬度（天气/附近等只需坐标的场景用，不请求逆地理）
  *  2) reverse_geocode — 入参经纬度，返回可读城市/地址名（用户问「我在哪」「什么城市」用）
  * 权限只在工具被真正调用时请求，不在冷启动弹框打扰用户。
+ * 文案统一走 i18n 字典（中英都有条目），工具内不做 isEn 三元。
  */
 import { z } from 'zod';
 import * as Location from 'expo-location';
-import { getLocale, t } from '../i18n';
+import { t } from '../i18n';
 
 export const LOCATION_TOOL_NAME = 'get_current_location';
 export const REVERSE_GEOCODE_TOOL_NAME = 'reverse_geocode';
@@ -37,48 +38,37 @@ async function reverseGeocode(lat: number, lng: number): Promise<string | null> 
 
 /** 工具 1：获取当前经纬度（无入参，只坐标，不做逆地理）。 */
 export function createCurrentLocationTool() {
-  const isEn = getLocale().startsWith('en');
   return {
     name: LOCATION_TOOL_NAME,
-    description: isEn
-      ? "Get the device current latitude/longitude. Call for weather, nearby places or location questions. Returns coordinates only; call reverse_geocode for a place name."
-      : t('tool.location'),
+    description: t('tool.location'),
     inputSchema: z.object({}),
     call: async (): Promise<string> => {
       const coords = await getCoords();
-      if (!coords) return isEn ? 'Location unavailable.' : t('tool.locationMissing');
-      const lat = coords.latitude.toFixed(4);
-      const lng = coords.longitude.toFixed(4);
-      return isEn
-        ? `Device location: latitude ${lat}, longitude ${lng}.`
-        : `设备位置：纬度 ${lat}，经度 ${lng}。`;
+      if (!coords) return t('tool.locationMissing');
+      return t('tool.locationCoords', {
+        lat: coords.latitude.toFixed(4),
+        lng: coords.longitude.toFixed(4),
+      });
     },
   };
 }
 
 /** 工具 2：经纬度 → 城市/地址名（入参 latitude/longitude）。 */
 export function createReverseGeocodeTool() {
-  const isEn = getLocale().startsWith('en');
   return {
     name: REVERSE_GEOCODE_TOOL_NAME,
-    description: isEn
-      ? "Convert latitude/longitude to a readable city/address name. Requires latitude and longitude. For 'where am I', call get_current_location first, then this tool."
-      : t('tool.reverseGeocode'),
+    description: t('tool.reverseGeocode'),
     inputSchema: z.object({
-      latitude: z.string().describe('纬度'),
-      longitude: z.string().describe('经度'),
+      latitude: z.string().describe(t('tool.geocodeLat')),
+      longitude: z.string().describe(t('tool.geocodeLng')),
     }),
     call: async ({ latitude, longitude }: { latitude: string; longitude: string }): Promise<string> => {
       const lat = Number(latitude);
       const lng = Number(longitude);
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-        return isEn ? 'Invalid coordinates.' : '经纬度无效。';
-      }
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return t('tool.geocodeInvalid');
       const where = await reverseGeocode(lat, lng);
-      if (!where) return isEn ? 'No place name found.' : t('tool.geocodeEmpty');
-      return isEn
-        ? `That coordinate is in: ${where} (lat ${lat.toFixed(4)}, lng ${lng.toFixed(4)}).`
-        : t('tool.geocodeResult', { where, lat: lat.toFixed(4), lng: lng.toFixed(4) });
+      if (!where) return t('tool.geocodeEmpty');
+      return t('tool.geocodeResult', { where, lat: lat.toFixed(4), lng: lng.toFixed(4) });
     },
   };
 }

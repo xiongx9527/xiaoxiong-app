@@ -59,7 +59,7 @@ export function createShowDataListTool() {
     name: 'show_data_list',
     description: t('tool.showDataList'),
     inputSchema: z.object({
-      payload: z.union([z.string(), z.record(z.string(), z.unknown())]).describe('工具返回的 JSON 结果，原样传入（字符串或对象）'),
+      payload: z.union([z.string(), z.record(z.string(), z.unknown())]).describe(t('tool.dataListPayload')),
     }),
     call: async (args: { payload: unknown }): Promise<string> => {
       const payload = parsePayload(args.payload);
