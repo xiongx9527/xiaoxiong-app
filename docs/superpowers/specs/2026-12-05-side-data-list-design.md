@@ -37,7 +37,9 @@
 2. **工具注册**（`createLocalToolkit`）：把 `show_data_list` 加入本地工具箱（与定位/时间并列）。
 3. **skill 正文（服务端维护）**：「拿到列表后调用 show_data_list 展示」这句指引写在服务端 skill 正文里（服务端随时可改），客户端不追加、不硬编码。客户端只负责提供 `show_data_list` 工具和 UI。
 4. **事件**（`voice/types.ts` + `factory.ts`）：新增 `dataList` 事件，`metadata.items` 携带数组。
-5. **UI**（新 `src/ui/DataListPanel.tsx`）：右侧绝对定位浮层，半透明卡片；条目 = 图标（可选）+ 标题；有 link 时显示「打开/复制/分享」按钮：打开用 App 内 WebView 模态（顶部返回按钮，可返回，参照 app-product 独立 webview 页），复制用 expo-clipboard（短暂「已复制」反馈），分享占位；右上角 × 关闭。
+5. **UI（通用壳 + 内容）**：
+   - `src/ui/SidePanel.tsx`：通用侧边容器壳——场景样式表 + 收缩/展开（点标题栏切换 ▴/▾）+ × 关闭，收起时只留标题栏；`children: ReactNode` 可放任意内容（dataList、任务子组件等）。
+   - `src/ui/DataListPanel.tsx`：塞进 SidePanel 的一种内容——条目 = 图标（可选）+ 标题；有 link 时「打开/复制/分享」按钮：打开用 App 内 WebView 模态（顶部返回按钮可返回，参照 app-product 独立 webview 页），复制用 expo-clipboard（短暂「已复制」），分享占位。
 6. **生命周期**：出现后常驻直到 × 关闭；新数据替换内容。
 
 ## 我的调用（待实现者确认）

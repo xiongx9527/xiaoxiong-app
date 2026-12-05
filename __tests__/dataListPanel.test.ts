@@ -9,7 +9,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(() => Promise.resolve()) }));
 jest.mock('react-native-webview', () => ({ WebView: () => null }));
 
-import { resolveSceneStyle } from '../src/ui/DataListPanel';
+import { resolveSceneStyle } from '../src/ui/SidePanel';
 
 describe('resolveSceneStyle', () => {
   test('known scene uses its preset style', () => {
