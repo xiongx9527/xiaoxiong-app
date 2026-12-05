@@ -643,3 +643,7 @@ stateDiagram-v2
 - 诊断（回退后已移除）：曾加 `isVoiceMicActive()`/`startVoiceMic()`、debug 行 `VP:ON/OFF`、`ansKws:N`、`VoiceSession.getAnswerKwsFrames()`。
 - **第三步失败已回退**：把会话管理从 expo-audio 换成 react-native-audio-api 的 `AudioManager.setSystemOptions({mode:'voiceChat',options:['defaultToSpeaker','mixWithOthers']})`（voiceChat 才支持 voice processing），并把 playerSetup 所有 setAudioModeAsync 去掉、audioSession 注入改 no-op。结果装机「音量变小」——即使带 defaultToSpeaker + AGC 已关，**voiceChat mode 本身仍压播放音量**。确认：voiceChat 与「音量正常」底线不可兼得，不要再试 voiceChat mode。
 - **结论（三条路全堵死）**：① 软件 AEC3 no-lock/残留；② 系统 voice processing + default mode 采集 → 唤醒失效；③ voiceChat mode → 音量变小。当前唯一可行：会话 PlayAndRecord+defaultToSpeaker（`066c0c1`）、legacy 纯采集无 AEC、播报期点头像打断。这是物理/系统限制，不是实现能绕过的。
+- **2026-12-05 重试方案一/二/三再次全败（不要重复）**：
+  - 方案一（平台 AEC 开 `iosVoiceProcessing:true` + AEC3 消残留）+ 补全 far-end 两契约 bug（播报结束 `stopPlaybackEcho()`、`playTtsPcm` 的 onended 超时兜底）→ 仍「唤醒不了」。
+  - 方案二等价（measurement mode 禁系统 AEC/AGC + AEC3 软件消回声，用 `AudioManager.setSystemOptions({mode:'measurement'})` 实现，不需写原生）→ measurement mode **也压播放音量**（和 voiceChat 一样），装机音量变小。
+  - 结论：iOS 上任何非 default mode（voiceChat / measurement）都压播放音量；default mode 下 voice processing 输入异常导致唤醒失效。**纯软件、不压音量、不唤醒失效、播报期 KWS 打断——四者不可兼得，确认无解**。别再试任何 AEC/mode/voice processing 组合。
