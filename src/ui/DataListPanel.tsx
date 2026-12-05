@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
   actionIconText: { fontSize: 17, lineHeight: 20, width: 18, height: 20, textAlign: 'center' },
   iconError: { opacity: 0.5 },
   iconMuted: { opacity: 0.55 },
-  // 顶部留 40px 避开状态栏/刘海，返回按钮不贴顶（与 App 主页面 paddingTop:24 同思路）
-  webHead: { paddingHorizontal: 16, paddingTop: 40, paddingBottom: 12, borderBottomWidth: 1 },
+  // 顶部留 24px 避开状态栏（与 App 主页面 paddingTop 一致），返回按钮不过低、黑框不过多
+  webHead: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 8, borderBottomWidth: 1 },
   webview: { flex: 1 },
 });
