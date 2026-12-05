@@ -57,8 +57,9 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
           </Text>
           <Text style={{ color: c.textDim, fontSize: 12 }}>{expanded ? '▴' : '▾'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-          <Text style={{ color: c.error, fontSize: 20, lineHeight: 20, fontWeight: '600' }}>×</Text>
+        {/* 与设置页背景图片删除按钮同款：红色圆形 ✕ */}
+        <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
+          <Text style={styles.closeText}>✕</Text>
         </TouchableOpacity>
       </View>
       {expanded ? <View style={styles.content}>{children}</View> : null}
@@ -83,5 +84,8 @@ const styles = StyleSheet.create({
   headToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   headIcon: { width: 18, height: 18, borderRadius: 4 },
   title: { flex: 1, fontSize: 13, fontWeight: '600' },
+  // 与设置页 thumbClear 一致：红色圆形删除按钮
+  closeBtn: { width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(220,53,69,0.9)', alignItems: 'center', justifyContent: 'center' },
+  closeText: { color: '#fff', fontSize: 13, fontWeight: '700', lineHeight: 15 },
   content: { flexShrink: 1 },
 });
