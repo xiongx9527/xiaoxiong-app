@@ -42,6 +42,9 @@ type Phase = 'preparing' | 'failed' | 'idle' | 'wake' | 'listening' | 'thinking'
 let lastSpokenText = '';
 export function getLastSpokenText(): string { return lastSpokenText; }
 
+import { hasMeaningfulText } from './textFilter';
+export { hasMeaningfulText } from './textFilter';
+
 /** 播报结束后的回声静默窗：TTS 尾音+扬声器残留需要时间消散，期间不喂 VAD/ASR */
 const ECHO_GUARD_MS = 1500;
 
@@ -819,7 +822,8 @@ export class VoiceSession {
       .replace(/^(你好\s*小熊|小熊|你好)[，,。！!\s]*/, '')
       .replace(/(你好\s*小熊)[，,。！!\s]*/g, '')
       .trim();
-    if (gen !== this.generation || !text) return;
+    // 纯标点（如「。。。。。。」被字数兜底触发）不送 LLM：直接丢弃，保持听态
+    if (gen !== this.generation || !hasMeaningfulText(text)) return;
     this.emit('asrFinal', text);
     this.components.vad.reset?.(); // 定稿后清 VAD 缓冲，尾音不带进下一轮
     this.speechActive = false;
@@ -894,7 +898,7 @@ export class VoiceSession {
       .replace(/(你好\s*小熊)[，,。！!\s]*/g, '')
       .trim();
     // 空结果 / 纯标点（短噪音被识别成「。」「，」等）：都算没听清，不进队列
-    if (!text.trim() || !/[\u4e00-\u9fa5a-zA-Z0-9]/.test(text)) {
+    if (!hasMeaningfulText(text)) {
       // 空识别结果（WS 连不上/没听清）：清识别状态、发空 asrFinal 让 UI 退出识别中，
       // 回听态并重建 ASR，避免卡死在 recognizing
       this.setAsrState('failed');
