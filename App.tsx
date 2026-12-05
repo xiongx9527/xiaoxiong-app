@@ -465,7 +465,7 @@ function App() {
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
-        {/* 与齿轮同一行、整框居中占 50% 宽；调试模式无 × 保证始终可见 */}
+        {/* 与齿轮同一行、横幅居中占 50% 宽；齿轮在左侧，互不遮挡；调试模式无 × 保证始终可见 */}
         {netBannerVisible && (!networkBannerDismissed || debug) ? (
           <View style={[styles.networkBanner, { borderColor: c.border }]}>
             <Text style={{ flex: 1, color: netBannerColor, fontSize: 13, textAlign: 'center' }}>{netBannerText}</Text>
@@ -551,7 +551,7 @@ const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24 },
   header: { position: 'relative', height: 44 },
   networkBanner: { position: 'absolute', left: '25%', width: '50%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
-  gear: { position: 'absolute', right: 0, top: 0, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  gear: { position: 'absolute', left: 0, top: 0, width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },
   debugText: { position: 'absolute', left: 12, top: 20, width: 320, color: '#ff6b6b', fontSize: 9, textAlign: 'left', flexWrap: 'wrap' },
