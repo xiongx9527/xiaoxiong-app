@@ -238,7 +238,14 @@ function App() {
       // 定稿入队；播报完成出队（队列依次显示，后续可扩展插话优先级）
       // 新唤醒才清空「我说」框，回默认提示；播报结束保留上一轮内容
       if (e.type === 'wake') { setFinalizedQueue([]); asrFinalizedRef.current = false; draftClearedRef.current = false; }
-      if (e.type === 'listening') { asrFinalizedRef.current = false; draftClearedRef.current = false; } // 新一轮听态：允许 partial 更新
+      // 新一轮听态（播报完回听 / 唤醒后开听）：清掉上一轮的识别文字，
+      // 否则 phase 回 listening 时显示逻辑会把旧 asrDraft/队列重新亮出来。
+      if (e.type === 'listening') {
+        asrFinalizedRef.current = false;
+        draftClearedRef.current = false;
+        setAsrDraft('');
+        setFinalizedQueue([]);
+      }
       if (e.type === 'asrFinal') {
         const text = (e.text ?? '').trim();
         if (text) {
@@ -399,7 +406,12 @@ function App() {
           }
         }
         if (e.type === 'wake') { setFinalizedQueue([]); asrFinalizedRef.current = false; draftClearedRef.current = false; }
-        if (e.type === 'listening') { asrFinalizedRef.current = false; draftClearedRef.current = false; }
+        if (e.type === 'listening') {
+          asrFinalizedRef.current = false;
+          draftClearedRef.current = false;
+          setAsrDraft('');
+          setFinalizedQueue([]);
+        }
         if (e.type === 'asrFinal') {
           const text = (e.text ?? '').trim();
           if (text) {
