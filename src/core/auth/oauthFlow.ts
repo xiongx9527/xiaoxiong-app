@@ -11,15 +11,16 @@
  */
 import { Linking } from 'react-native';
 import { z } from 'zod';
-import { callMcpToolDirect, setMcpOAuthToken, setMcpOAuthTokenHeader } from '../tools/mcpTool';
-import { saveOAuthToken, saveOAuthTokenHeader, getOAuthTokenHeader } from './oauthToken';
+import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader } from '../tools/mcpTool';
+import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
 
 export const OAUTH_CALLBACK_SCHEME = 'xiaoxiongapp://oauth/callback';
-const AUTHORIZE_TOOL = 'default__askdata__oauth_authorize_url';
-const EXCHANGE_TOOL = 'default__askdata__oauth_exchange_code';
+// 工具名由动态发现获得（不写死具体工具名/前缀）
 
 type PendingResolve = { resolve: (r: string) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
 let pending: PendingResolve | null = null;
+/** 防重入：同一时刻只允许一个 OAuth 流程，避免 LLM 反复调工具导致多次授权/死循环 */
+let oauthInFlight: Promise<string> | null = null;
 
 /** App 启动时调用：监听 URL scheme 回调 */
 export function initOAuthLinkListener(): () => void {
@@ -49,8 +50,20 @@ export function initOAuthLinkListener(): () => void {
 
 /** 执行完整 OAuth 登录流程（供本地工具与 MCP 工具拦截共用） */
 export async function runOAuthLogin(): Promise<string> {
+  // 防重入：已有流程在跑就直接复用，避免多次打开浏览器/死循环
+  if (oauthInFlight) return oauthInFlight;
+  oauthInFlight = doOAuthLogin().finally(() => { oauthInFlight = null; });
+  return oauthInFlight;
+}
+
+async function doOAuthLogin(): Promise<string> {
+      // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
+      const authorizeTool = await findMcpTool('oauth_authorize_url');
+      const exchangeTool = await findMcpTool('oauth_exchange_code');
+      if (!authorizeTool || !exchangeTool) return '授权服务暂不可用，请稍后再试。';
+
       // 1. 拿授权地址（服务端返回 MCP content[0].text，是 JSON 字符串，需解析两层）
-      const raw = await callMcpToolDirect(AUTHORIZE_TOOL, {});
+      const raw = await callMcpToolDirect(authorizeTool, {});
       let info: Record<string, unknown> = {};
       try {
         const outer = JSON.parse(raw);
@@ -77,7 +90,7 @@ export async function runOAuthLogin(): Promise<string> {
       } catch { return '授权未完成或超时，请稍后再试。'; }
 
       // 5. code 换 token
-      const tokenRaw = await callMcpToolDirect(EXCHANGE_TOOL, { code, state });
+      const tokenRaw = await callMcpToolDirect(exchangeTool, { code, state });
       let tokenInfo: Record<string, unknown> = {};
       try {
         const outer = JSON.parse(tokenRaw);

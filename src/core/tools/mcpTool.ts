@@ -139,6 +139,13 @@ export async function callMcpToolDirect(name: string, args: Record<string, unkno
   return session.callTool(name, args);
 }
 
+/** 按用途动态发现 MCP 工具名（不写死具体工具名/前缀） */
+export async function findMcpTool(purpose: 'oauth_authorize_url' | 'oauth_exchange_code'): Promise<string | null> {
+  if (!session) return null;
+  const tools = await session.listTools();
+  return tools.find(t => t.name.includes(purpose))?.name ?? null;
+}
+
 /** 统计 toolkit 里 MCP 工具数（name 带 __ 前缀）。 */
 export function mcpToolCount(toolkit: Toolkit): number {
   const schemas = toolkit.getJSONSchemas() as Array<{ function?: { name?: string } }>;
@@ -174,8 +181,8 @@ async function registerTools(toolkit: Toolkit, cfg: McpConfig): Promise<void> {
       description: t.description ?? '',
       inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
       call: async (args: Record<string, unknown>): Promise<string> => {
-        // 服务端 oauth_authorize_url 只返回授权 URL，LLM 无法自己打开浏览器。
-        // 客户端拦截：改走完整 OAuth 流程（打开浏览器→接收回调→换 token→存储）。
+        // skill 驱动：LLM 按 skill 指引调 oauth_authorize_url 时，客户端拦截走完整授权流程
+        // （服务端工具只返回 URL，LLM 无法自己打开浏览器）。
         if (t.name.includes('oauth_authorize_url')) {
           return runOAuthLogin();
         }
