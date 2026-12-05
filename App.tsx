@@ -10,6 +10,7 @@ import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
 import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
 import { warmSkillCache } from './src/core/ai/RnAiHandler';
+import { DataListPanel } from './src/ui/DataListPanel';
 import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
 import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
@@ -516,6 +517,9 @@ function App() {
             : (state.reply || state.transcript)}
         </Text>
       </View>
+
+      {/* 侧边数据列表：skill 驱动的系统工具触发，点 × 关闭 */}
+      {dataList ? <DataListPanel payload={dataList} onClose={() => setDataList(null)} /> : null}
 
     </>
   );
