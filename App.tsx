@@ -190,7 +190,9 @@ function App() {
       }
       if (e.type === 'bargeIn' || e.type === 'ready') { ttsFailedRef.current = false; setSpeaking(false); setTtsStatus(prev => { logTtsStatus(prev, '', e.type); return ''; }); }
       if (e.type === 'preparing') setTtsStatus(prev => { logTtsStatus(prev, '', 'preparing'); return ''; });
-      if (e.type === 'speechStart') { setRecognizing(true); setFinalizedQueue([]); } // 新一轮开口：清掉上一轮用户文字
+      // 开口只切识别态，不清识别文字：LLM 吐字前必须一直显示用户说的话。
+      // 新文字由 asrFinal 覆盖队列；真正重置在 wake（新唤醒）时才做。
+      if (e.type === 'speechStart') { setRecognizing(true); }
       // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
       // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
       if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening' || e.type === 'llmStart' || e.type === 'llmDelta' || e.type === 'ttsStart') { setRecognizing(false); setPartialActive(false); }
@@ -361,7 +363,9 @@ function App() {
         }
         if (e.type === 'bargeIn' || e.type === 'ready') { ttsFailedRef.current = false; setSpeaking(false); setTtsStatus(prev => { logTtsStatus(prev, '', e.type); return ''; }); }
         if (e.type === 'preparing') setTtsStatus(prev => { logTtsStatus(prev, '', 'preparing'); return ''; });
-        if (e.type === 'speechStart') { setRecognizing(true); setFinalizedQueue([]); } // 新一轮开口：清掉上一轮用户文字
+        // 开口只切识别态，不清识别文字：LLM 吐字前必须一直显示用户说的话。
+      // 新文字由 asrFinal 覆盖队列；真正重置在 wake（新唤醒）时才做。
+      if (e.type === 'speechStart') { setRecognizing(true); }
         // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
       // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
       if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening' || e.type === 'llmStart' || e.type === 'llmDelta' || e.type === 'ttsStart') { setRecognizing(false); setPartialActive(false); }
