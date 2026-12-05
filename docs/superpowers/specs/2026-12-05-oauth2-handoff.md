@@ -78,6 +78,13 @@
 
 ---
 
+## 更新（2026-12-05 晚）：服务端已就绪，客户端已实现
+
+- 服务端 `oauth_authorize_url` 已加 `tokenHeader` 字段（实测返回 `tokenHeader: "X-SQLBOT-TOKEN"`），客户端从工具返回读取、不写死
+- 服务端网关已实现 header 透传（`_current_request_headers()` → `extra_upstream_headers(req)`），客户端请求头原样传上游
+- **客户端已实现**：URL scheme（iOS/Android）、`oauth_login` 本地工具、MCP 工具拦截（调 `oauth_authorize_url` 时自动走完整授权流程）、exp-o-secure-store 存 token/header、MCP 请求自动注入 header
+- 待验证：真机完整授权流程（浏览器登录→回调→换 token→问数按用户权限）
+
 ## 实测发现（2026-12-05，重要）
 
 - 服务端 OAuth 工具**已就绪**：`default__askdata__oauth_authorize_url()` 返回完整授权 URL（含 clientId/redirectUri=xiaoxiongapp://oauth/callback/state/code_challenge S256）；`default__askdata__oauth_exchange_code(code, state)` 已注册。契约与本文档一致。
