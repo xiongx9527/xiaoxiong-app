@@ -30,10 +30,11 @@ async function playSource(source: string | number): Promise<void> {
     try { player.remove(); } catch { /* ignore */ }
     player = null;
   }
-  // 播放前切 playback 会话，音量正常。
+  // PlayAndRecord + defaultToSpeaker（expo-audio 在 allowsRecording:true 下自动加）：
+  // 音量正常且麦克风不被关，播报期 KWS 才有机会听到唤醒词。
   await setAudioModeAsync({
     playsInSilentMode: true,
-    allowsRecording: false,
+    allowsRecording: true,
     interruptionMode: 'mixWithOthers',
   });
   // source 已是真实 file:// 路径（由 sootheSounds 用 Paths.bundle 拼出）
@@ -65,9 +66,9 @@ async function playSource(source: string | number): Promise<void> {
 /** 系统 TTS（OS 自带，不依赖网络/API） */
 async function systemSpeak(text: string): Promise<void> {
   const lang = getLocale().startsWith('en') ? 'en-US' : 'zh-CN';
-  // 系统 TTS 播报前切 playback 会话。
+  // 系统 TTS 播报也保持 PlayAndRecord + defaultToSpeaker，不关麦克风。
   try {
-    await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, interruptionMode: 'mixWithOthers' });
+    await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true, interruptionMode: 'mixWithOthers' });
   } catch { /* ignore */ }
   return new Promise<void>((resolve) => {
     Speech.speak(text, {
@@ -103,8 +104,8 @@ export function installPlayers(): void {
       });
     },
     setActive: async () => {
-      // expo-audio 通过 setAudioModeAsync 隐式管理激活状态
-      await setAudioModeAsync({ playsInSilentMode: true });
+      // 必须带 allowsRecording，否则切回 Playback 把麦克风关掉（播报期 KWS 失效）
+      await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: true, interruptionMode: 'mixWithOthers' });
     },
   });
 }

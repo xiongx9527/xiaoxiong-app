@@ -630,3 +630,14 @@ stateDiagram-v2
 - 进度环首帧 3 段 + 40ms/段（480ms 画满），画满后整体 opacity 呼吸，识别持续时图标一直有动静
 - 状态标签（光球下方）也用 `asrSubState`：识别中时「正在听」变「识别中」
 - 状态流转：唤醒等待=采集中(声波) → 开口=识别中(进度环) → 返回后再停 900ms → 识别完成 → 思考三点
+
+### 播报期 KWS 打断 + 音量红线（2026-12-05，进行中）
+- **音量是不可退让的红线**：任何改动让播报音量变小，立即全部回退，不留边调边试。用户明确「声音变小不能原谅」。
+- **音量小的真正根因不是 AEC/AGC，是音频会话路由**：`PlayAndRecord` category 不带 `defaultToSpeaker` → 播放走语音通道（听筒）音量极小。系统 voice processing 的 AGC 已由 native 补丁 `RN_AGC_PATCH` 关掉（`voiceProcessingAGCEnabled=NO`，在 `node_modules/react-native-audio-api/ios/audioapi/ios/system/AudioEngine.mm`，重装依赖会丢）。
+- **会话唯一管理者是 expo-audio 的 `setAudioModeAsync`**：`allowsRecording:true` + `interruptionMode:'mixWithOthers'` 会自动带 `defaultToSpeaker`（源码 `AudioModule.swift` 确认），音量正常且麦克风常开。`sootheSounds.ts` 绝不能再 `Sound.setCategory(...)` 覆盖会话（丢 defaultToSpeaker → 音量小）；`playerSetup.ts` 的 `setActive` 也必须带 `allowsRecording:true`，否则切回 Playback 关麦克风。
+- **软件 AEC3（`react-native-aec3`）方案已彻底放弃**：平台 AEC 开时 AEC3 no-lock（erle 0.18）压近端人声；关时 lock 但播报声残留盖住唤醒词。十余轮失败，见项目记忆 `project_aec_bargein_deadend.md`。
+- **新方案（分步验证）**：系统 voice processing（`react-native-audio-api` 的 `AudioRecorder({iosVoiceProcessing:true})`，硬件 AEC/NS，AGC 已关）输出干净音频直接喂 KWS，不叠加软件 AEC3。第一步先只统一会话配置保音量（当前进度），确认音量正常后再接采集测打断。
+- 当前麦克风仍是 legacy 纯采集（`micStream.ts` 的 `startLegacy`），无任何 AEC；播报期打断只能点头像。
+- **第一步已验证可行**：会话统一为 PlayAndRecord+defaultToSpeaker（去 `Sound.setCategory`、playerSetup 三处 allowsRecording:true），音量正常、唤醒正常。这部分改动保留（`playerSetup.ts`/`sootheSounds.ts`）。
+- **第二步失败已回退**：接 `AudioRecorder({iosVoiceProcessing:true})` 采集直接喂 KWS 后，装机「唤醒不了了」。推测 voice processing 的输出格式/延迟与 KWS（sherpa-onnx 16k）不匹配，或系统 AEC 把近端唤醒词也压掉。不要再加回 `startVoiceMic`/VP 诊断，除非先解决「voice processing 输出能否被 KWS 正确消费」这个前置问题。
+- 诊断（回退后已移除）：曾加 `isVoiceMicActive()`/`startVoiceMic()`、debug 行 `VP:ON/OFF`、`ansKws:N`、`VoiceSession.getAnswerKwsFrames()`。

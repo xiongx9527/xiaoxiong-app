@@ -71,10 +71,9 @@ export function setSoundDebug(cb: (m: string) => void): void { debugSound = cb; 
 export function setSoothePlayer(p: Player): void { player = p; }
 
 // react-native-sound 用绝对路径加载（MAIN_BUNDLE 常量在 iOS 找不到）。
-// 必须用 Playback：PlayAndRecord 会把播放路由到语音通道、音量极小（TTS 和 MP3 提示音都小）。
-// 麦克风/AEC 由原生 AecMic 独立持有 session（它自己设 PlayAndRecord+VoiceChat），
-// 不依赖这里的 category，所以这里恢复 Playback 既能恢复音量又不影响唤醒/打断。
-Sound.setCategory('Playback', true);
+// 不在这里设 category：expo-audio 的 setAudioModeAsync 是会话唯一管理者
+// （allowsRecording:true → PlayAndRecord + defaultToSpeaker，音量正常且麦克风常开）。
+// 这里若再 setCategory 会覆盖会话、丢掉 defaultToSpeaker 导致音量变小。
 
 /** 音频资源可能被放到两个位置：Xcode 资源引用 / sounds/，或 Metro bundle / assets/assets/sounds/ */
 function candidatePaths(fileName: string): string[] {
