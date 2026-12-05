@@ -7,19 +7,21 @@ export function fadePcmEdges(pcm: Uint8Array, sampleRate: number, bits: number):
   const bytesPerSample = 2;
   const totalSamples = Math.floor(pcm.length / bytesPerSample);
   if (totalSamples < 8) return;
-  const fade = Math.min(Math.floor(sampleRate * 0.01), Math.floor(totalSamples / 4));
-  if (fade < 2) return;
+  // 30ms 淡入：服务端 TTS 每句开头有「哒」爆音，10ms 线性淡入压不住，
+  // 用平方曲线（前段压得更狠）+ 更长窗口。淡出保持 10ms 线性即可。
+  const fadeIn = Math.min(Math.floor(sampleRate * 0.03), Math.floor(totalSamples / 4));
+  const fadeOut = Math.min(Math.floor(sampleRate * 0.01), Math.floor(totalSamples / 4));
+  if (fadeIn < 2) return;
   const dv = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  // 淡入：前 fade 个样本线性从 0 升到原值
-  for (let i = 0; i < fade; i++) {
+  for (let i = 0; i < fadeIn; i++) {
     const at = i * bytesPerSample;
-    dv.setInt16(at, Math.round(dv.getInt16(at, true) * (i / fade)), true);
+    const r = i / fadeIn;
+    dv.setInt16(at, Math.round(dv.getInt16(at, true) * r * r), true); // 平方淡入
   }
-  // 淡出：后 fade 个样本线性从原值降到 0
-  for (let i = 0; i < fade; i++) {
+  for (let i = 0; i < fadeOut; i++) {
     const idx = totalSamples - 1 - i;
-    if (idx <= fade) break;
+    if (idx <= fadeIn) break;
     const at = idx * bytesPerSample;
-    dv.setInt16(at, Math.round(dv.getInt16(at, true) * (i / fade)), true);
+    dv.setInt16(at, Math.round(dv.getInt16(at, true) * (i / fadeOut)), true);
   }
 }
