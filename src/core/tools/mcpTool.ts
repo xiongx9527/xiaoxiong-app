@@ -10,6 +10,7 @@
  */
 import type { Toolkit } from '@agentscope-ai/agentscope/tool';
 import type { AppConfig } from '../../config';
+import { getApiKey } from '../../config';
 import { getLocale } from '../i18n';
 
 type McpConfig = NonNullable<AppConfig['mcp']>;
@@ -42,7 +43,8 @@ class McpSession {
       Accept: 'application/json, text/event-stream',
       ...(this.cfg.headers ?? {}),
     };
-    if (this.cfg.apiKey) h.Authorization = `Bearer ${this.cfg.apiKey}`;
+    const key = getApiKey(this.cfg.apiKey);
+    if (key) h.Authorization = `Bearer ${key}`;
     if (this.sessionId) h['mcp-session-id'] = this.sessionId;
     return h;
   }

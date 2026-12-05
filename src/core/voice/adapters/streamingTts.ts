@@ -17,6 +17,7 @@
 import { Paths, File } from 'expo-file-system';
 import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import type { ApiEndpointConfig } from '../../../config';
+import { getApiKey } from '../../../config';
 
 const OPEN_TIMEOUT_MS = 8000;
 const TTS_TIMEOUT_MS = 30000;
@@ -54,7 +55,8 @@ export async function synthesizeStreamingTts(
 ): Promise<string> {
   const httpBase = api.baseUrl.replace(/\/$/, '');
   const base = httpBase.replace(/^http/, 'ws');
-  const key = api.apiKey ? `?api_key=${encodeURIComponent(api.apiKey)}` : '';
+  const resolvedKey = getApiKey(api.apiKey);
+  const key = resolvedKey ? `?api_key=${encodeURIComponent(resolvedKey)}` : '';
   const url = `${base}/ws/inference${key}`;
 
   ttsConnState = 'connecting';

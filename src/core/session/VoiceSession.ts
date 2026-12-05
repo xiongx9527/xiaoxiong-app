@@ -16,7 +16,6 @@ import { t, getLocale } from '../i18n';
 import { config } from '../../config';
 import { withRetry } from '../utils/retry';
 import { splitIntoSentences } from '../voice/modelPaths';
-import { SystemTts, isSystemTtsReady } from '../voice/adapters/ttsAdapters';
 import { startFeedRecord, pushFeedChunk, finishFeedRecord, getFeedRecordPath } from '../voice/adapters/feedRecorder';
 import { getWakeConfig } from './wakeConfig';
 import { IdleExitMonitor } from './idleExit';
@@ -559,17 +558,8 @@ export class VoiceSession {
       retries: 1,
       onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'tts-fallback', attempt: n }),
     }).catch(() => {
-      // 主 TTS 故障：切系统 TTS（不依赖远程 API/网络）
-      if (isSystemTtsReady()) {
-        void new SystemTts().enqueue(text).catch(() => {
-          // 系统 TTS 也故障：切静态 MP3（本地打包，最可靠）
-          if (soundKey && isSootheSoundReady(soundKey)) {
-            this.playPromptMp3(soundKey);
-          }
-        });
-        return;
-      }
-      // 无系统 TTS：直接切静态 MP3
+      // 不用系统 TTS（用户明确不要系统播报，且会与远程 TTS 叠加双声音）。
+      // 主 TTS 故障直接切静态 MP3（本地打包，最可靠）
       if (soundKey && isSootheSoundReady(soundKey)) {
         this.playPromptMp3(soundKey);
       }
@@ -739,13 +729,7 @@ export class VoiceSession {
     // 合成开始就喂狗：合成本身可达 7s+，多句串行时不该把下一段合成时间算进超时
     this.feedTtsWatchdog();
     void this.components.tts.enqueue(spoken).catch(async (e: Error) => {
-      // 主 TTS 依赖网络，断网必失败：先切系统 TTS（OS 自带、零网络），成功就不算播报失败
-      if (isSystemTtsReady()) {
-        try {
-          await new SystemTts().enqueue(spoken); // 系统 TTS 也用清洗后的文本，不读 emoji
-          return; // 系统 TTS 兜底成功 → notifyTtsDone → ttsEnd，UI 显示正常播完
-        } catch { /* 系统 TTS 也失败，继续走失败提示 */ }
-      }
+      // 不用系统 TTS 兜底：会与远程 TTS 队列里剩余段叠加出双声音（用户明确不要系统播报）。
       // 播报失败也算「播报结束」：显示失败态并走统一收尾（清 answeringActive / 出队 / 回听态）
       this.emit('error', undefined, { error: e, phase: 'tts' });
       if (this.ttsFailureNotifiedGeneration !== gen) {

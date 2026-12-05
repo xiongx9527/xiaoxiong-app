@@ -11,6 +11,7 @@
 
 import type { ILlm } from '../types';
 import type { ApiEndpointConfig } from '../../../config';
+import { getApiKey } from '../../../config';
 import { t } from '../../i18n';
 
 export class ApiLlm implements ILlm {
@@ -43,7 +44,7 @@ export class ApiLlm implements ILlm {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url);
       xhr.setRequestHeader('Content-Type', 'application/json');
-      xhr.setRequestHeader('Authorization', `Bearer ${this.cfg.apiKey}`);
+      xhr.setRequestHeader('Authorization', `Bearer ${getApiKey(this.cfg.apiKey)}`);
       for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
       xhr.timeout = this.timeoutMs;
       let settled = false;

@@ -28,6 +28,8 @@ export interface ApiEndpointConfig {
 }
 
 export interface AppConfig {
+  /** 通用 API Key：所有接口（ASR/LLM/TTS/MCP/Skill）共用同一个 key，由 __APP_CONFIG__ 注入 */
+  apiKey?: string;
   session: VoiceSessionConfig;
   asr: { backend: AsrBackend; api?: ApiEndpointConfig; sherpa?: { modelDir: string; modelType: string } };
   llm: { backend: LlmBackend; api?: ApiEndpointConfig; llama?: { modelFile: string; nCtx: number; nGpuLayers: number } };
@@ -44,7 +46,7 @@ export interface AppConfig {
     only?: string[];
   };
   /** 远程 Skill 清单地址（返回 { skills: [...] }） */
-  remoteSkills?: { baseUrl: string; apiKey?: string; retryCount?: number; refreshMs?: number };
+  remoteSkills?: { baseUrl?: string; apiKey?: string; retryCount?: number; refreshMs?: number };
   /**
    * 是否逐字下发 ai.token（默认 false，按性能优先）。
    * 关闭时网关只发 ai.sentence（按句，频率低），RN 收到即 TTS；
@@ -112,6 +114,7 @@ export const API_ENDPOINTS = {
 };
 
 export const config: AppConfig = {
+  apiKey: injected.apiKey ?? (appConfig as { apiKey?: string }).apiKey ?? '',
   session: {
     ...DEFAULT_SESSION_CONFIG,
     ...(appConfig.session ?? {}),
@@ -133,7 +136,7 @@ export const config: AppConfig = {
     sherpa: injected.tts?.sherpa ?? (appConfig as any).tts?.sherpa,
   },
   mcp: injected.mcp ?? (appConfig as { mcp?: AppConfig['mcp'] }).mcp,
-  remoteSkills: injected.remoteSkills,
+  remoteSkills: injected.remoteSkills ?? (appConfig as { remoteSkills?: AppConfig['remoteSkills'] }).remoteSkills,
   streamTokens: injected.streamTokens ?? false,
   retryTimes: injected.retryTimes ?? 2,
   voicePrompts: injected.voicePrompts ?? true,
@@ -152,6 +155,14 @@ export const config: AppConfig = {
   builtins: injected.builtins ?? { location: true, time: true },
   debug: injected.debug ?? false,
 };
+
+/**
+ * 通用 API Key：所有接口（ASR/LLM/TTS/MCP/Skill）共用同一个 key。
+ * 优先取顶层 config.apiKey（由 __APP_CONFIG__ 注入），为空时回退到各模块自己配的 key。
+ */
+export function getApiKey(fallback?: string): string {
+  return config.apiKey || fallback || '';
+}
 
 /** 模型根目录：Android 用 assets/ 或 Files，iOS 用 Documents */
 export function modelRoot(): string {

@@ -22,6 +22,7 @@ import { t, getLocale } from '../i18n';
 import { isThinkEnabled } from '../thinkConfig';
 import { createLocalToolkit } from '../tools';
 import { initRemoteMcp } from '../tools/mcpTool';
+import { fetchRemoteSkills, skillsToPromptAddon, setSkillGuidePrefix, type RemoteSkill } from '../tools/remoteSkill';
 
 /**
  * 按句末标点断句（。！？.!?），分段送 TTS。
@@ -31,6 +32,37 @@ import { initRemoteMcp } from '../tools/mcpTool';
 function splitSentences(text: string): string[] {
   const parts = text.match(/[^。！？.!?\n]+[。！？.!?\n]?/g);
   return parts?.map(s => s.trim()).filter(Boolean) ?? (text.trim() ? [text.trim()] : []);
+}
+
+/** 远程 skill 缓存：refreshMs 内复用，避免每轮对话都拉清单+正文 */
+let skillCache: { addon: string; at: number } | null = null;
+let skillFetching: Promise<string> | null = null;
+
+/** 后台预热 skill（App 启动时调用，fire-and-forget，不阻塞任何流程） */
+export function warmSkillCache(): void {
+  const cfg = config.remoteSkills;
+  if (!cfg || skillFetching) return;
+  setSkillGuidePrefix(t('ai.skillGuide'));
+  skillFetching = fetchRemoteSkills(cfg.baseUrl, cfg.apiKey, cfg.retryCount ?? 2)
+    .then(skills => {
+      const addon = skillsToPromptAddon(skills);
+      skillCache = { addon, at: Date.now() };
+      return addon;
+    })
+    .catch(() => '')
+    .finally(() => { skillFetching = null; });
+}
+
+/** 读取 skill 指引：命中缓存直接用；未就绪最多等 2s，绝不让 skill 卡住对话/TTS */
+async function loadSkillAddon(): Promise<string> {
+  const cfg = config.remoteSkills;
+  if (!cfg) return '';
+  const refreshMs = cfg.refreshMs ?? 300000;
+  if (skillCache && Date.now() - skillCache.at < refreshMs) return skillCache.addon;
+  if (!skillFetching) warmSkillCache();
+  if (!skillFetching) return '';
+  const timeout = new Promise<string>(r => setTimeout(() => r(''), 2000));
+  return Promise.race([skillFetching, timeout]);
 }
 
 export function createRnAiHandler(): AiHandler | null {
@@ -49,6 +81,8 @@ export function createRnAiHandler(): AiHandler | null {
     // 远程 MCP 异步注册（连接+工具发现+探活重连），连不上不影响本地工具与基本对话。
     const toolkit = createLocalToolkit(config.builtins);
     await initRemoteMcp(toolkit, config.mcp);
+    // 远程 skill 指引（购物/问数等场景的操作规则），失败静默不影响对话
+    const skillAddon = await loadSkillAddon();
     // maxIters 放大到 6：1 次回答 + 最多 5 轮工具调用/结果回灌。
     const agent = new Agent({
       name: '小熊助手',
@@ -57,7 +91,8 @@ export function createRnAiHandler(): AiHandler | null {
       sysPrompt: (t('ai.systemPrompt') || '你是小熊助手。')
         + (getLocale().startsWith('en')
           ? '\nAlways respond in English. Use English units and number formats.'
-          : '\n始终用中文回答。使用中文单位和数字读法。'),
+          : '\n始终用中文回答。使用中文单位和数字读法。')
+        + (skillAddon ? `\n\n${skillAddon}` : ''),
       model,
       toolkit,
       maxIters: 6,

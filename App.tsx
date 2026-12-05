@@ -9,6 +9,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
 import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
+import { warmSkillCache } from './src/core/ai/RnAiHandler';
 import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
 import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
@@ -17,6 +18,7 @@ import { getTtsConnState } from './src/core/voice/adapters/streamingTts';
 import { getLastSpokenText } from './src/core/session/VoiceSession';
 import { getStreamingAsrDiag } from './src/core/voice/adapters/streamingAsr';
 import { mcpDebug } from './src/core/tools/mcpTool';
+import { remoteSkillDebug } from './src/core/tools/remoteSkill';
 import { loadWakeConfig } from './src/core/session/wakeConfig';
 import { loadFontConfig, fs, useFontScale } from './src/core/fontConfig';
 import { m } from './src/ui/metrics';
@@ -121,6 +123,7 @@ function App() {
         `raw:${raws}`,
         `idle:stage${idle?.stage ?? 0} 还在吗${stillS}s 退下${exitS}s can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
         `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} cli${mcpDebug.clients}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
+        `SKILL:${remoteSkillDebug.count} [${remoteSkillDebug.names}]${remoteSkillDebug.error ? ' err:' + remoteSkillDebug.error : ''}`,
         `TTS:${getLastSpokenText().slice(0, 80)}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）
@@ -143,6 +146,7 @@ function App() {
     let disposed = false;
     let instance: ReturnType<typeof buildVoiceSession> | null = null;
     installPlayers(); // 真机播放器注入（expo-audio + expo-speech）
+    warmSkillCache(); // 远程 skill 后台预热（fire-and-forget，不阻塞启动/对话）
     void loadWakeConfig().catch(() => undefined); // 加载页面可配的唤醒超时
     void loadFontConfig().catch(() => undefined); // 加载页面可配的字体大小
     void loadBgConfig().catch(() => undefined); // 加载页面可配的背景

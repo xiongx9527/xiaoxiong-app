@@ -14,6 +14,7 @@ import type { ChatResponse, ChatUsage } from '@agentscope-ai/agentscope/model';
 import { getTextContent } from '@agentscope-ai/agentscope/message';
 import type { Msg } from '@agentscope-ai/agentscope/message';
 import type { ApiEndpointConfig } from '../../config';
+import { getApiKey } from '../../config';
 import { t } from '../i18n';
 import { isThinkEnabled } from '../thinkConfig';
 
@@ -195,7 +196,7 @@ export class RnChatModel extends ChatModelBase {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
     xhr.setRequestHeader('Content-Type', 'application/json');
-    xhr.setRequestHeader('Authorization', `Bearer ${this.api.apiKey}`);
+    xhr.setRequestHeader('Authorization', `Bearer ${getApiKey(this.api.apiKey)}`);
     for (const [k, v] of Object.entries(this.api.headers ?? {})) xhr.setRequestHeader(k, v);
     xhr.timeout = this.timeoutMs;
     xhr.onprogress = consume;

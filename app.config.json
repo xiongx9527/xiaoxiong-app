@@ -4,6 +4,11 @@
   "displayName": "小熊助手",
   "version": "1.0.0",
   "buildNumber": 1,
+  "apiKey": "",
+  "remoteSkills": {
+    "retryCount": 2,
+    "refreshMs": 300000
+  },
   "ios": {
     "teamId": "Z2T699MM6K",
     "deploymentTarget": "16.4"

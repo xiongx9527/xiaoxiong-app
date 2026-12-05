@@ -15,6 +15,7 @@
  */
 
 import type { ApiEndpointConfig } from '../../../config';
+import { getApiKey } from '../../../config';
 
 type Callbacks = {
   /** isFinal=true 表示 task-finished，text 为整轮定稿 */
@@ -72,7 +73,8 @@ export class StreamingAsr {
     const base = httpBase.replace(/^http/, 'ws');
     // 文档：API-Key 走 query 参数（浏览器 WebSocket 不能带自定义头）
     // 端点固定为 /voice/v1/ws/inference（baseUrl 已含 /voice/v1 前缀）
-    const key = this.cfg.apiKey ? `?api_key=${encodeURIComponent(this.cfg.apiKey)}` : '';
+    const resolvedKey = getApiKey(this.cfg.apiKey);
+    const key = resolvedKey ? `?api_key=${encodeURIComponent(resolvedKey)}` : '';
     const url = `${base}/ws/inference${key}`;
 
     let lastErr: Error | null = null;
