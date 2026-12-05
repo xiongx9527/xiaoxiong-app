@@ -37,7 +37,7 @@ export function DataListPanel({ payload, onClose }: Props) {
 
   return (
     <>
-    <SidePanel scene={payload.scene} style={payload.style} onClose={onClose}>
+    <SidePanel scene={payload.scene} style={payload.style} title={payload.skillName} onClose={onClose}>
       <ScrollView style={styles.list} nestedScrollEnabled>
         {payload.items.map((item, i) => (
           <View key={i} style={[styles.item, payload.style?.compact && styles.itemCompact, { borderBottomColor: c.cardBorder }]}>
@@ -46,15 +46,15 @@ export function DataListPanel({ payload, onClose }: Props) {
             {item.link ? (
               <View style={styles.actions}>
                 <TouchableOpacity onPress={() => openLink(item.link)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.actionBtn} accessibilityLabel={t('card.open')}>
-                  <Text style={[styles.actionIcon, { color: accent }]}>↗</Text>
+                  <Image source={require('../../assets/icons/open.png')} style={styles.actionIcon} />
                 </TouchableOpacity>
                 <TouchableOpacity onPress={() => copyLink(item.link)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.actionBtn} accessibilityLabel={t('card.copy')}>
-                  <Text style={[styles.actionIcon, { color: copyError ? c.error : c.textDim }]}>
-                    {copiedLink === item.link ? '✓' : '⧉'}
-                  </Text>
+                  {copiedLink === item.link
+                    ? <Text style={[styles.actionIconText, { color: accent }]}>✓</Text>
+                    : <Image source={require('../../assets/icons/copy.png')} style={[styles.actionIcon, copyError && styles.iconError]} />}
                 </TouchableOpacity>
                 {/* 分享先占位，不响应 */}
-                <Text style={[styles.actionIcon, { color: c.textDim }]}>⇪</Text>
+                <Image source={require('../../assets/icons/share.png')} style={[styles.actionIcon, styles.iconMuted]} />
               </View>
             ) : null}
           </View>
@@ -83,7 +83,10 @@ const styles = StyleSheet.create({
   actions: { flexDirection: 'row', gap: 10, marginTop: 4, alignItems: 'center' },
   actionBtn: { paddingVertical: 6, paddingHorizontal: 6 },
   action: { fontSize: 12 },
-  actionIcon: { fontSize: 17, lineHeight: 20 },
+  actionIcon: { width: 18, height: 18, resizeMode: 'contain' },
+  actionIconText: { fontSize: 17, lineHeight: 20, width: 18, height: 20, textAlign: 'center' },
+  iconError: { opacity: 0.5 },
+  iconMuted: { opacity: 0.55 },
   webHead: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
   webview: { flex: 1 },
 });

@@ -43,6 +43,8 @@ export interface DataListItem {
 /** 侧边数据列表载荷（metadata.payload） */
 export interface DataListPayload {
   scene?: string;
+  /** 触发列表的 skill 名（服务端 skill 正文可传；不传则按 scene 映射显示） */
+  skillName?: string;
   items: DataListItem[];
   style?: {
     accent?: string;

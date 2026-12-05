@@ -48,6 +48,7 @@ function parsePayload(raw: unknown): DataListPayload | null {
   if (!items.length) return null;
   const payload: DataListPayload = { items };
   if (typeof obj.scene === 'string' && obj.scene.trim()) payload.scene = obj.scene.trim();
+  if (typeof obj.skillName === 'string' && obj.skillName.trim()) payload.skillName = obj.skillName.trim();
   const style = parseStyle(obj.style);
   if (style) payload.style = style;
   return payload;
