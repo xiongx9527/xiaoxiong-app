@@ -58,7 +58,7 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
           <Text style={{ color: c.textDim, fontSize: 12 }}>{expanded ? '▴' : '▾'}</Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-          <Text style={{ color: c.textDim, fontSize: 18, lineHeight: 20 }}>×</Text>
+          <Text style={{ color: c.error, fontSize: 20, lineHeight: 20, fontWeight: '600' }}>×</Text>
         </TouchableOpacity>
       </View>
       {expanded ? <View style={styles.content}>{children}</View> : null}
