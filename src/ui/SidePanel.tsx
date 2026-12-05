@@ -53,7 +53,7 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
         <TouchableOpacity style={styles.headToggle} onPress={() => setExpanded(v => !v)} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
           {resolved.icon ? <Image source={{ uri: resolved.icon }} style={styles.headIcon} /> : null}
           <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
-            {title ?? `${t('card.dataList')}${scene ? ` · ${scene}` : ''}`}
+            {title ?? t('card.dataList')}
           </Text>
           <Text style={{ color: c.textDim, fontSize: 12 }}>{expanded ? '▴' : '▾'}</Text>
         </TouchableOpacity>

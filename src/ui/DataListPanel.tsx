@@ -20,17 +20,19 @@ export function DataListPanel({ payload, onClose }: Props) {
   const { tokens: c } = useTheme();
   const accent = payload.style?.accent ?? '#5b8cff';
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
+  const [copyError, setCopyError] = useState(false);
   // 打开链接：App 内 WebView 模态，顶部返回按钮退回列表（参照 app-product 独立 webview 页）
   const [webviewUrl, setWebviewUrl] = useState<string | null>(null);
   const openLink = (link?: string) => {
     if (link) setWebviewUrl(link);
   };
   const copyLink = (link?: string) => {
-    if (!link) return;
+    if (!link) { setCopyError(true); return; }
     void Clipboard.setStringAsync(link).then(() => {
+      setCopyError(false);
       setCopiedLink(link);
       setTimeout(() => setCopiedLink(prev => prev === link ? null : prev), 1500);
-    }).catch(() => undefined);
+    }).catch(() => setCopyError(true));
   };
 
   return (
@@ -43,16 +45,16 @@ export function DataListPanel({ payload, onClose }: Props) {
             <Text style={[styles.itemTitle, { color: c.text }]} numberOfLines={2}>{item.title}</Text>
             {item.link ? (
               <View style={styles.actions}>
-                <TouchableOpacity onPress={() => openLink(item.link)}>
-                  <Text style={[styles.action, { color: accent }]}>{t('card.open')}</Text>
+                <TouchableOpacity onPress={() => openLink(item.link)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.actionBtn} accessibilityLabel={t('card.open')}>
+                  <Text style={[styles.actionIcon, { color: accent }]}>↗</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => copyLink(item.link)}>
-                  <Text style={[styles.action, { color: c.textDim }]}>
-                    {copiedLink === item.link ? t('card.copied') : t('card.copy')}
+                <TouchableOpacity onPress={() => copyLink(item.link)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.actionBtn} accessibilityLabel={t('card.copy')}>
+                  <Text style={[styles.actionIcon, { color: copyError ? c.error : c.textDim }]}>
+                    {copiedLink === item.link ? '✓' : '⧉'}
                   </Text>
                 </TouchableOpacity>
                 {/* 分享先占位，不响应 */}
-                <Text style={[styles.action, { color: c.textDim }]}>{t('card.share')}</Text>
+                <Text style={[styles.actionIcon, { color: c.textDim }]}>⇪</Text>
               </View>
             ) : null}
           </View>
@@ -78,8 +80,10 @@ const styles = StyleSheet.create({
   itemCompact: { paddingVertical: 4 },
   itemIcon: { width: 20, height: 20, borderRadius: 4, marginRight: 6 },
   itemTitle: { fontSize: 12, lineHeight: 18 },
-  actions: { flexDirection: 'row', gap: 10, marginTop: 4 },
-  action: { fontSize: 11 },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 4, alignItems: 'center' },
+  actionBtn: { paddingVertical: 6, paddingHorizontal: 6 },
+  action: { fontSize: 12 },
+  actionIcon: { fontSize: 17, lineHeight: 20 },
   webHead: { paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
   webview: { flex: 1 },
 });
