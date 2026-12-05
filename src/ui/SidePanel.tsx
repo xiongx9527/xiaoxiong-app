@@ -85,7 +85,7 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
   headToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   toggleArrow: { width: 18, height: 24, alignItems: 'center', justifyContent: 'center' },
-  toggleArrowText: { fontSize: 12, lineHeight: 14, textAlign: 'center' },
+  toggleArrowText: { fontSize: 18, lineHeight: 20, textAlign: 'center' },
   headIcon: { width: 18, height: 18, borderRadius: 4 },
   title: { flex: 1, fontSize: 13, fontWeight: '600' },
   // 与设置页 thumbClear 一致：红色圆形删除按钮
