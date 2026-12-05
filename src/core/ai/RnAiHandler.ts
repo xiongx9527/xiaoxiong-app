@@ -22,7 +22,11 @@ import { t, getLocale } from '../i18n';
 import { isThinkEnabled } from '../thinkConfig';
 import { createLocalToolkit } from '../tools';
 import { initRemoteMcp } from '../tools/mcpTool';
-import { fetchRemoteSkills, skillsToPromptAddon, setSkillGuidePrefix, type RemoteSkill } from '../tools/remoteSkill';
+import {
+  fetchSkillList, fetchSkillDetail, matchSkillsByText,
+  skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix,
+  type SkillSummary, type RemoteSkill,
+} from '../tools/remoteSkill';
 
 /**
  * 按句末标点断句（。！？.!?），分段送 TTS。
@@ -34,35 +38,52 @@ function splitSentences(text: string): string[] {
   return parts?.map(s => s.trim()).filter(Boolean) ?? (text.trim() ? [text.trim()] : []);
 }
 
-/** 远程 skill 缓存：refreshMs 内复用，避免每轮对话都拉清单+正文 */
-let skillCache: { addon: string; at: number } | null = null;
-let skillFetching: Promise<string> | null = null;
+/** 渐进披露：清单缓存（refreshMs 复用）；正文按用户问题匹配后按需拉（remoteSkill 内有缓存） */
+let skillListCache: SkillSummary[] = [];
+let skillListAt = 0;
+let skillListFetching: Promise<SkillSummary[]> | null = null;
 
-/** 后台预热 skill（App 启动时调用，fire-and-forget，不阻塞任何流程） */
+/** 后台预热清单（App 启动时 fire-and-forget，不阻塞） */
 export function warmSkillCache(): void {
   const cfg = config.remoteSkills;
-  if (!cfg || skillFetching) return;
+  if (!cfg || skillListFetching) return;
   setSkillGuidePrefix(t('ai.skillGuide'));
-  skillFetching = fetchRemoteSkills(cfg.baseUrl, cfg.apiKey, cfg.retryCount ?? 2)
-    .then(skills => {
-      const addon = skillsToPromptAddon(skills);
-      skillCache = { addon, at: Date.now() };
-      return addon;
-    })
-    .catch(() => '')
-    .finally(() => { skillFetching = null; });
+  skillListFetching = fetchSkillList(cfg.baseUrl, cfg.apiKey, cfg.retryCount ?? 2)
+    .then(list => { skillListCache = list; skillListAt = Date.now(); return list; })
+    .catch(() => [])
+    .finally(() => { skillListFetching = null; });
 }
 
-/** 读取 skill 指引：命中缓存直接用；未就绪最多等 2s，绝不让 skill 卡住对话/TTS */
-async function loadSkillAddon(): Promise<string> {
+/** 组装 skill 指引：清单常驻 + 按用户问题命中的 skill 正文（按需拉，最多等 2s） */
+async function loadSkillAddon(text: string): Promise<string> {
   const cfg = config.remoteSkills;
   if (!cfg) return '';
   const refreshMs = cfg.refreshMs ?? 300000;
-  if (skillCache && Date.now() - skillCache.at < refreshMs) return skillCache.addon;
-  if (!skillFetching) warmSkillCache();
-  if (!skillFetching) return '';
+
+  // 1. 清单：缓存优先，否则预热并最多等 2s
+  if (Date.now() - skillListAt >= refreshMs) {
+    if (!skillListFetching) warmSkillCache();
+    if (skillListFetching) {
+      const timeout = new Promise<SkillSummary[]>(r => setTimeout(() => r(skillListCache), 2000));
+      await Promise.race([skillListFetching, timeout]);
+    }
+  }
+  if (!skillListCache.length) return '';
+
+  // 2. 正文：本地按 description 匹配，命中才调正文接口（未命中 0 token 开销）
+  const matched = matchSkillsByText(text, skillListCache);
+  if (!matched.length) return skillsToManifest(skillListCache); // 只放清单，不放正文
+
   const timeout = new Promise<string>(r => setTimeout(() => r(''), 2000));
-  return Promise.race([skillFetching, timeout]);
+  const details = await Promise.race([
+    Promise.all(matched.map(s => fetchSkillDetail(s.name, cfg.baseUrl, cfg.apiKey, cfg.retryCount ?? 2))),
+    timeout.then(() => [] as string[]),
+  ]);
+  const full: RemoteSkill[] = matched.map((s, i) => ({
+    ...s,
+    content: Array.isArray(details) ? (details[i] ?? '') : '',
+  })).filter(s => s.content);
+  return full.length ? skillsToPromptAddon(full) : skillsToManifest(skillListCache);
 }
 
 export function createRnAiHandler(): AiHandler | null {
@@ -82,7 +103,7 @@ export function createRnAiHandler(): AiHandler | null {
     const toolkit = createLocalToolkit(config.builtins);
     await initRemoteMcp(toolkit, config.mcp);
     // 远程 skill 指引（购物/问数等场景的操作规则），失败静默不影响对话
-    const skillAddon = await loadSkillAddon();
+    const skillAddon = await loadSkillAddon(text);
     // maxIters 放大到 6：1 次回答 + 最多 5 轮工具调用/结果回灌。
     const agent = new Agent({
       name: '小熊助手',
