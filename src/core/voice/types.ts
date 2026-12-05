@@ -31,7 +31,25 @@ export type VoiceEventType =
   | 'ttsEnd' // TTS 播报结束
   | 'answerDone' // 回答流程完成（成功/失败由 ttsStatus 表达）
   | 'bargeIn' // 用户打断
+  | 'dataList' // skill 驱动的系统工具 show_data_list 触发的侧边数据列表
   | 'error';
+
+/** 侧边数据列表条目 */
+export interface DataListItem {
+  icon?: string;
+  title: string;
+  link?: string;
+}
+/** 侧边数据列表载荷（metadata.payload） */
+export interface DataListPayload {
+  scene?: string;
+  items: DataListItem[];
+  style?: {
+    accent?: string;
+    icon?: string;
+    compact?: boolean;
+  };
+}
 
 export interface VoiceEvent {
   type: VoiceEventType;
