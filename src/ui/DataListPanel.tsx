@@ -21,6 +21,7 @@ export function DataListPanel({ payload, onClose }: Props) {
   const accent = payload.style?.accent ?? '#5b8cff';
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [copyError, setCopyError] = useState(false);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // 打开链接：App 内 WebView 模态，顶部返回按钮退回列表（参照 app-product 独立 webview 页）
   const [webviewUrl, setWebviewUrl] = useState<string | null>(null);
   const openLink = (link?: string) => {
@@ -40,9 +41,16 @@ export function DataListPanel({ payload, onClose }: Props) {
     <SidePanel scene={payload.scene} style={payload.style} title={payload.skillName} onClose={onClose}>
       <ScrollView style={styles.list} nestedScrollEnabled>
         {payload.items.map((item, i) => (
-          <View key={i} style={[styles.item, payload.style?.compact && styles.itemCompact, { borderBottomColor: c.cardBorder }]}>
-            {item.icon ? <Image source={{ uri: item.icon }} style={styles.itemIcon} /> : null}
-            <Text style={[styles.itemTitle, { color: c.text }]} numberOfLines={2}>{item.title}</Text>
+          <View key={i} style={[
+            styles.item,
+            payload.style?.compact && styles.itemCompact,
+            { borderBottomColor: c.cardBorder },
+            selectedIndex === i && [styles.itemSelected, { backgroundColor: c.cardBg, borderLeftColor: accent }],
+          ]}>
+            <TouchableOpacity style={styles.itemMain} onPress={() => setSelectedIndex(i)} activeOpacity={0.6}>
+              {item.icon ? <Image source={{ uri: item.icon }} style={styles.itemIcon} /> : null}
+              <Text style={[styles.itemTitle, { color: selectedIndex === i ? accent : c.text }]} numberOfLines={2}>{item.title}</Text>
+            </TouchableOpacity>
             {item.link ? (
               <View style={styles.actions}>
                 <TouchableOpacity onPress={() => openLink(item.link)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} style={styles.actionBtn} accessibilityLabel={t('card.open')}>
@@ -76,8 +84,10 @@ export function DataListPanel({ payload, onClose }: Props) {
 
 const styles = StyleSheet.create({
   list: { flexGrow: 0 },
-  item: { paddingVertical: 8, borderBottomWidth: 1 },
+  item: { paddingVertical: 8, borderBottomWidth: 1, borderLeftWidth: 0 },
   itemCompact: { paddingVertical: 4 },
+  itemSelected: { borderLeftWidth: 3, paddingLeft: 6 },
+  itemMain: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   itemIcon: { width: 20, height: 20, borderRadius: 4, marginRight: 6 },
   itemTitle: { fontSize: 12, lineHeight: 18 },
   actions: { flexDirection: 'row', gap: 10, marginTop: 4, alignItems: 'center' },
