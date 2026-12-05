@@ -36,7 +36,7 @@ import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
 import { SettingsSheet } from './src/ui/SettingsSheet';
-import type { VoiceEvent } from './src/core/voice/types';
+import type { VoiceEvent, DataListPayload } from './src/core/voice/types';
 
 /** 事件类型 → 界面阶段（speaking 已合并进 answering，播报进度由 ttsStatus 表达） */
 function phaseFromEvent(type: VoiceEvent['type']): string {
@@ -69,6 +69,8 @@ function App() {
   const bargeInTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [events, setEvents] = useState<VoiceEvent[]>([]);
+  // 侧边数据列表：skill 驱动的系统工具 show_data_list 触发，点 × 才关
+  const [dataList, setDataList] = useState<DataListPayload | null>(null);
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -171,7 +173,8 @@ function App() {
       if (PHASE_EVENTS.includes(e.type)) {
         setPhase(phaseFromEvent(e.type));
       }
-      if (e.type === 'queued') {
+      if (e.type === 'dataList') {
+        setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
       }
       if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); } // 新一轮重置失败标记
       if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
@@ -342,7 +345,8 @@ function App() {
       built.current.session.onEvent(e => {
         const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
         if (PHASE_EVENTS.includes(e.type)) setPhase(phaseFromEvent(e.type));
-        if (e.type === 'queued') {
+        if (e.type === 'dataList') {
+          setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
         }
         if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); }
         if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }

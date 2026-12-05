@@ -16,6 +16,7 @@ import { SileroVad } from './voice/adapters/vad';
 import { ApiAsr, SherpaAsr } from './voice/adapters/asrAdapters';
 import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { createRnAiHandler } from './ai/RnAiHandler';
+import { setDataListEmitter } from './tools/dataListTool';
 import type { VoiceComponents } from './voice/types';
 
 export interface BuiltVoice {
@@ -64,6 +65,8 @@ export function buildVoiceSession(): BuiltVoice {
 
   const components: VoiceComponents = { kws, vad, asr, tts, aiHandler: aiHandler ?? undefined };
   const session = new VoiceSession(components, config.session);
+  // 系统工具 show_data_list → session 事件：工具执行时 emit dataList 给 App
+  setDataListEmitter(p => session.emitDataList(p));
   return {
     session,
     components,

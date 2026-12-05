@@ -10,6 +10,7 @@ import type {
   VoiceEventListener,
   VoiceSessionConfig,
   AiContext,
+  DataListPayload,
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
 import { t, getLocale } from '../i18n';
@@ -214,6 +215,11 @@ export class VoiceSession {
   onEvent(cb: VoiceEventListener): () => void {
     this.listeners.add(cb);
     return () => this.listeners.delete(cb);
+  }
+
+  /** 系统工具 show_data_list 触发：向 UI 发侧边数据列表事件 */
+  emitDataList(payload: DataListPayload): void {
+    this.emit('dataList', undefined, { payload });
   }
 
   private emit(type: VoiceEvent['type'], text?: string, metadata?: Record<string, unknown>): void {
