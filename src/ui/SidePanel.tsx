@@ -17,10 +17,6 @@ export interface SceneStyle {
 const SCENE_STYLES: Record<string, SceneStyle> = {
   deals: { accent: '#ff8c42' }, // 好价：暖橙
 };
-/** 场景显示名（仅标识，与样式无关）：面板标题显示「好价推荐」而不是 deals */
-const SCENE_LABELS: Record<string, string> = {
-  deals: '好价推荐',
-};
 /** 默认样式：scene 缺失或未登记时回退，保证不出现裸面板 */
 const DEFAULT_STYLE: SceneStyle = { accent: '#5b8cff' };
 
@@ -39,7 +35,7 @@ interface Props {
   scene?: string;
   /** 场景自定义样式（白名单字段覆盖） */
   style?: { accent?: string; icon?: string; compact?: boolean };
-  /** 标题；缺省显示 scene 映射的中文名（如 deals→好价推荐），再缺省「数据列表」 */
+  /** 标题：服务端 skill 正文传的 skillName；不传则显示「数据列表」 */
   title?: string;
   onClose: () => void;
   children: React.ReactNode;
@@ -57,7 +53,7 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
         <TouchableOpacity style={styles.headToggle} onPress={() => setExpanded(v => !v)} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
           {resolved.icon ? <Image source={{ uri: resolved.icon }} style={styles.headIcon} /> : null}
           <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>
-            {title ?? (scene && SCENE_LABELS[scene]) ?? t('card.dataList')}
+            {title ?? t('card.dataList')}
           </Text>
           <Text style={{ color: c.textDim, fontSize: 12 }}>{expanded ? '▴' : '▾'}</Text>
         </TouchableOpacity>
