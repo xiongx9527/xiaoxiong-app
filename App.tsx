@@ -20,7 +20,7 @@ import { isAudioPlaying } from './src/core/audio/sootheSounds';
 import { getTtsConnState } from './src/core/voice/adapters/streamingTts';
 import { getLastSpokenText } from './src/core/session/VoiceSession';
 import { getStreamingAsrDiag } from './src/core/voice/adapters/streamingAsr';
-import { mcpDebug } from './src/core/tools/mcpTool';
+import { mcpDebug, oauthDebug } from './src/core/tools/mcpTool';
 import { remoteSkillDebug } from './src/core/tools/remoteSkill';
 import { loadWakeConfig } from './src/core/session/wakeConfig';
 import { loadFontConfig, fs, useFontScale } from './src/core/fontConfig';
@@ -128,6 +128,8 @@ function App() {
         `raw:${raws}`,
         `idle:stage${idle?.stage ?? 0} ${t('debug.stillThere', { n: `${stillS}s` })} ${t('debug.idleExit', { n: `${exitS}s` })} can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
         `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} res${mcpDebug.resources} cli${mcpDebug.clients}${mcpDebug.sessionId ? ' sid:' + mcpDebug.sessionId.slice(0, 8) : ''}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
+        `OAUTH:${oauthDebug.log || '(无)'}`,
+        `OAUTH-state:${oauthDebug.tokenState || '(无)'}`,
         `SKILL:${remoteSkillDebug.count}${remoteSkillDebug.source ? '(' + remoteSkillDebug.source + ')' : ''} [${remoteSkillDebug.names}]${remoteSkillDebug.error ? ' err:' + remoteSkillDebug.error : ''}`,
         `TTS:${getLastSpokenText().slice(0, 80)}`,
       ].join('\n'));

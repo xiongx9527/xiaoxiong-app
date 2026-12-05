@@ -11,7 +11,7 @@
  */
 import { Alert, Linking } from 'react-native';
 import { z } from 'zod';
-import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader } from '../tools/mcpTool';
+import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader, getMcpOAuthTokenState, oauthLog } from '../tools/mcpTool';
 import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
 import { t } from '../i18n';
 
@@ -69,6 +69,7 @@ export function initOAuthLinkListener(): () => void {
     if (!url.startsWith('xiaoxiongapp://oauth/callback')) return;
     const code = new URL(url).searchParams.get('code');
     const state = new URL(url).searchParams.get('state') ?? undefined;
+    oauthLog(`回调 code=${!!code} pending=${!!pending}`);
     if (code && pending) {
       clearTimeout(pending.timer);
       const p = pending; pending = null;
@@ -94,6 +95,7 @@ export function initOAuthLinkListener(): () => void {
  * 工具调用同步返回提示文本，不阻塞 LLM（避免 12s 超时）；授权成功后经 oauthSuccessHandler 自动续问。
  */
 export function requestOAuthLogin(question: string, turnId: number): string {
+  oauthLog(`req q=${question.slice(0,8)} turn=${turnId} shown=${oauthDialogShown}`);
   // 弹框当次就上锁：LLM 重试/重复调用时只返回提示，不再弹第二个框
   if (oauthDialogShown || oauthInFlight) return t('oauth.inProgress');
   oauthDialogShown = true;
@@ -128,23 +130,65 @@ export async function runOAuthLogin(): Promise<string> {
   return oauthInFlight;
 }
 
+/**
+ * MCP 工具返回 → 业务对象。
+ * 服务端改为透传上游信封 {code, data:{...}, msg}：真数据在 data 里；
+ * 同时兼容旧的「外层 content[0].text 包一层 JSON」与「直接对象」两种形状。
+ */
+function unwrapToolResult(raw: string): Record<string, unknown> {
+  let outer: Record<string, unknown>;
+  try { outer = JSON.parse(raw); } catch { return {}; }
+  let body: Record<string, unknown> = outer;
+  // MCP content[0].text 里再包一层 JSON
+  const content = outer.content as Array<{ text?: string }> | undefined;
+  const text = content?.[0]?.text;
+  if (typeof text === 'string') {
+    try { body = JSON.parse(text); } catch { /* 保持 outer */ }
+  }
+  // 上游信封：{code, data:{...}, msg} → 取 data；把外层 code/msg/error 带上供错误判定
+  if (body.data && typeof body.data === 'object' && !Array.isArray(body.data)) {
+    const data = body.data as Record<string, unknown>;
+    return {
+      ...data,
+      code: data.code ?? body.code,
+      msg: data.msg ?? body.msg,
+      ...(body.error !== undefined ? { error: body.error } : {}),
+    };
+  }
+  return body;
+}
+
+/** 信封错误判定：code 非 0 或带 error/msg 视为失败 */
+function toolError(body: Record<string, unknown>): string | null {
+  const code = body.code;
+  if (typeof code === 'number' && code !== 0) {
+    return String(body.msg ?? body.error ?? `code=${code}`);
+  }
+  if (typeof body.error === 'string' && body.error) return body.error;
+  return null;
+}
+
 async function doOAuthLogin(question?: string, turnId?: number): Promise<string> {
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
       const authorizeTool = await findMcpTool('oauth_authorize_url');
       const exchangeTool = await findMcpTool('oauth_exchange_code');
       if (!authorizeTool || !exchangeTool) return t('oauth.serviceUnavailable');
 
-      // 1. 拿授权地址（服务端返回 MCP content[0].text，是 JSON 字符串，需解析两层）
+      // 1. 拿授权地址（兼容信封 data / MCP content[0].text / 直接对象）
       const raw = await callMcpToolDirect(authorizeTool, {});
-      let info: Record<string, unknown> = {};
-      try {
-        const outer = JSON.parse(raw);
-        info = outer.content?.[0]?.text ? JSON.parse(outer.content[0].text) : outer;
-      } catch { return t('oauth.getUrlFailed'); }
+      const info = unwrapToolResult(raw);
+      const authErr = toolError(info);
+      if (authErr) {
+        console.error('[OAUTH-FAIL] authorize_url 返回错误=', authErr, 'raw=', raw.slice(0, 200));
+        return t('oauth.getUrlFailed');
+      }
       const authorizeUrl = typeof info.authorizeUrl === 'string' ? info.authorizeUrl : '';
+      oauthLog(`authorizeUrl=${!!authorizeUrl} keys=${Object.keys(info).join(',')}`);
       if (!authorizeUrl) return t('oauth.getUrlFailed');
-      // token 请求头名由服务端提供（如 X-SQLBOT-TOKEN），不写死在客户端
-      const tokenHeader = typeof info.tokenHeader === 'string' && info.tokenHeader.trim() ? info.tokenHeader.trim() : null;
+      // token 请求头名由服务端授权工具返回（如 X-SQLBOT-TOKEN / tokenName），不写死在客户端
+      const tokenHeaderRaw = info.tokenHeader ?? info.tokenName;
+      const tokenHeader = typeof tokenHeaderRaw === 'string' && tokenHeaderRaw.trim() ? tokenHeaderRaw.trim() : null;
+      oauthLog(`tokenHeader=${tokenHeader}`);
 
       // 2. 等待回调（在打开浏览器前注册 pending，避免回调丢失）
       const callback = new Promise<string>((resolve, reject) => {
@@ -161,15 +205,20 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
         const r = JSON.parse(await callback); code = r.code; state = r.state;
       } catch { return t('oauth.incomplete'); }
 
-      // 5. code 换 token
+      // 5. code 换 token（透传信封 → data.access_token）
       const tokenRaw = await callMcpToolDirect(exchangeTool, { code, state });
-      let tokenInfo: Record<string, unknown> = {};
-      try {
-        const outer = JSON.parse(tokenRaw);
-        tokenInfo = outer.content?.[0]?.text ? JSON.parse(outer.content[0].text) : outer;
-      } catch { return t('oauth.credentialFailed'); }
+      const tokenInfo = unwrapToolResult(tokenRaw);
+      const exchErr = toolError(tokenInfo);
+      if (exchErr) {
+        console.error('[OAUTH-FAIL] 换token返回错误=', exchErr, 'raw=', tokenRaw.slice(0, 300));
+        return t('oauth.credentialFailed');
+      }
       const token = typeof tokenInfo.access_token === 'string' ? tokenInfo.access_token : '';
-      if (!token) return t('oauth.credentialFailed');
+      oauthLog(`换token ok=${!!token} len=${token.length}`);
+      if (!token) {
+        console.error('[OAUTH-FAIL] 换token无access_token raw=', tokenRaw.slice(0, 300));
+        return t('oauth.credentialFailed');
+      }
 
       // 6. 存 token + header 名 + 注入 MCP
       await saveOAuthToken('askdata', token);
@@ -178,6 +227,9 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
         await saveOAuthTokenHeader('askdata', tokenHeader);
         setMcpOAuthTokenHeader(tokenHeader);
       }
+      const tokenState = getMcpOAuthTokenState();
+      oauthLog(`存完 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header} successHandler=${!!oauthSuccessHandler} turn=${turnId}`);
+      oauthLog(`OK 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header}`);
       // 授权成功：通知上层自动续问（带 question + 发起轮 turnId，上层校验是否仍有效）
       if (question && oauthSuccessHandler) oauthSuccessHandler(question, turnId ?? -1);
   return t('oauth.success');

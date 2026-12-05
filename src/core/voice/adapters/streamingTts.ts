@@ -19,6 +19,7 @@ import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import type { ApiEndpointConfig } from '../../../config';
 import { getApiKey } from '../../../config';
 import { fadePcmEdges } from './pcmFade';
+import { acquireTtsConn, nextTtsTaskId } from './ttsConnPool';
 
 const OPEN_TIMEOUT_MS = 8000;
 const TTS_TIMEOUT_MS = 30000;
@@ -61,9 +62,11 @@ export async function synthesizeStreamingTts(
   const url = `${base}/ws/inference${key}`;
 
   ttsConnState = 'connecting';
+  // 从连接池借一条长连接（duplex 复用）；拿不到（排队超时）则走 HTTP 兜底
+  const pooled = await acquireTtsConn(api);
+  if (!pooled) throw new Error('TTS 连接排队超时');
+  const { ws, release, invalidate } = pooled;
   return new Promise<string>((resolve, reject) => {
-    const ws = new WebSocket(url);
-    (ws as unknown as { binaryType: string }).binaryType = 'arraybuffer';
     const chunks: ArrayBuffer[] = [];
     let started = false;
     let settled = false;
@@ -77,7 +80,9 @@ export async function synthesizeStreamingTts(
       settled = true;
       clearTimeout(timer);
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
-      try { ws.close(); } catch {}
+      // 成功合成：归还连接到池（不 close，供下一轮复用）。注意在写 WAV 之前归还——
+      // 此时本轮音频已收齐，服务端不会再推帧；下一轮 lease 会清掉旧 handler 防污染。
+      release();
       const total = chunks.reduce((n, c) => n + c.byteLength, 0);
       if (total < 44) { ttsConnState = 'failed'; reject(new Error('流式 TTS 无音频数据（空帧/仅头）')); return; }
       const merged = new Uint8Array(total);
@@ -116,15 +121,15 @@ export async function synthesizeStreamingTts(
       if (!settled) {
         // 超时兜底：服务端不发 task-finished，但已有音频帧就当完成，别丢掉音频
         if (chunks.length) finishWithAudio();
-        else { settled = true; ttsConnState = 'failed'; try { ws.close(); } catch {} reject(new Error('流式 TTS 超时')); }
+        else { settled = true; ttsConnState = 'failed'; invalidate(); reject(new Error('流式 TTS 超时')); }
       }
     }, TTS_TIMEOUT_MS);
     const openTimer = setTimeout(() => {
-      if (!started && !settled) { settled = true; clearTimeout(timer); try { ws.close(); } catch {} reject(new Error('流式 TTS 建连超时')); }
+      if (!started && !settled) { settled = true; clearTimeout(timer); invalidate(); reject(new Error('流式 TTS 建连超时')); }
     }, OPEN_TIMEOUT_MS);
 
-    const taskId = `tts-${Date.now()}`;
-    ws.onopen = () => {
+    const taskId = nextTtsTaskId();
+    const sendRunTask = () => {
       ws.send(JSON.stringify({
         header: { action: 'run-task', task_id: taskId },
         payload: {
@@ -134,12 +139,17 @@ export async function synthesizeStreamingTts(
         },
       }));
     };
+    // 复用的连接已 OPEN：直接发；新建连接等 onopen
+    if (ws.readyState === WebSocket.OPEN) sendRunTask();
+    else ws.onopen = sendRunTask;
 
     ws.onmessage = (ev: WebSocketMessageEvent) => {
       const data = ev.data;
       if (typeof data === 'string') {
-        let msg: { header?: { action?: string; error_code?: string; error_message?: string } };
+        let msg: { header?: { action?: string; task_id?: string; error_code?: string; error_message?: string } };
         try { msg = JSON.parse(data); } catch { return; }
+        // 复用连接：严格按 task_id 过滤上一轮迟到的消息
+        if (msg.header?.task_id && msg.header.task_id !== taskId) return;
         const action = msg.header?.action;
         if (action === 'task-started') {
           started = true;
@@ -154,7 +164,7 @@ export async function synthesizeStreamingTts(
           ttsConnState = 'failed';
           if (!settled) {
             settled = true; clearTimeout(timer); clearTimeout(openTimer);
-            try { ws.close(); } catch {}
+            invalidate();
             reject(new Error(msg.header?.error_message || msg.header?.error_code || '流式 TTS 失败'));
           }
         } else if (action === 'task-finished') {
@@ -179,3 +189,6 @@ export async function synthesizeStreamingTts(
     };
   });
 }
+
+// 连接池状态/控制（供 debug 面板与 stop 使用）
+export { getTtsConnStats, invalidateTtsPool, ttsPoolGeneration } from './ttsConnPool';

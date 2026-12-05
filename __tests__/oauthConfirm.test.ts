@@ -24,11 +24,17 @@ jest.mock('../src/core/i18n', () => ({
   getLocale: () => 'zh',
 }));
 
+// 切换 MCP 工具返回格式：'envelope' = 新（{code:0,data:{...},msg:null}），'legacy' = 旧（content[0].text 包 JSON）
+let mockToolFormat: 'envelope' | 'legacy' = 'envelope';
+function wrapResult(data: Record<string, unknown>): string {
+  if (mockToolFormat === 'envelope') return JSON.stringify({ code: 0, data, msg: null });
+  return JSON.stringify({ content: [{ text: JSON.stringify(data) }] });
+}
 const mockCallDirect = jest.fn(async (name: string) => {
   if (name.includes('authorize')) {
-    return JSON.stringify({ content: [{ text: JSON.stringify({ authorizeUrl: 'https://auth.test/login', tokenHeader: 'X-TOKEN' }) }] });
+    return wrapResult({ authorizeUrl: 'https://auth.test/login', tokenHeader: 'X-TOKEN' });
   }
-  return JSON.stringify({ content: [{ text: JSON.stringify({ access_token: 'tok-123' }) }] });
+  return wrapResult({ access_token: 'tok-123', expires_in: 7200 });
 });
 const mockFindTool = jest.fn(async (purpose: string) => `tool_${purpose}`);
 const mockSaveToken = jest.fn(async (_provider: string, _token: string) => undefined);
@@ -41,6 +47,8 @@ jest.mock('../src/core/tools/mcpTool', () => ({
   findMcpTool: (purpose: string) => mockFindTool(purpose),
   setMcpOAuthToken: (token: string | null) => mockSetToken(token),
   setMcpOAuthTokenHeader: (header: string | null) => mockSetHeader(header),
+  getMcpOAuthTokenState: () => ({ hasToken: true, header: 'X-SQLBOT-TOKEN' }),
+  oauthLog: () => undefined,
 }));
 jest.mock('../src/core/auth/oauthToken', () => ({
   saveOAuthToken: (provider: string, token: string) => mockSaveToken(provider, token),
@@ -68,6 +76,7 @@ describe('requestOAuthLogin', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     resetOAuthDialog();
+    mockToolFormat = 'envelope';
     setOAuthSuccessHandler(null);
     removeListener = initOAuthLinkListener();
   });
@@ -109,6 +118,35 @@ describe('requestOAuthLogin', () => {
     await flush(); await flush(); await flush();
     expect(mockSaveToken).toHaveBeenCalledWith('askdata', 'tok-123');
     expect(handler).toHaveBeenCalledWith('查天气', 5);
+  });
+
+  it('兼容旧格式 content[0].text：也能从顶层 access_token 取到 token', async () => {
+    mockToolFormat = 'legacy';
+    const handler = jest.fn();
+    setOAuthSuccessHandler(handler);
+    requestOAuthLogin('查天气', 5);
+    buttons()[1].onPress();
+    await flush(); await flush();
+    const urlHandler = mockAddEventListener.mock.calls[0][1];
+    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    await flush(); await flush(); await flush();
+    expect(mockSaveToken).toHaveBeenCalledWith('askdata', 'tok-123');
+    expect(handler).toHaveBeenCalledWith('查天气', 5);
+  });
+
+  it('信封 code 非 0 或 error 时判失败，不存 token', async () => {
+    mockCallDirect.mockImplementationOnce(async (name: string) => wrapResult({ authorizeUrl: 'https://auth.test/login', tokenHeader: 'X-TOKEN' }));
+    mockCallDirect.mockImplementationOnce(async () => JSON.stringify({ code: 400, data: { error: 'invalid_grant' }, msg: 'invalid_grant' }));
+    const handler = jest.fn();
+    setOAuthSuccessHandler(handler);
+    requestOAuthLogin('查天气', 5);
+    buttons()[1].onPress();
+    await flush(); await flush();
+    const urlHandler = mockAddEventListener.mock.calls[0][1];
+    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    await flush(); await flush(); await flush();
+    expect(mockSaveToken).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
   });
 });
 

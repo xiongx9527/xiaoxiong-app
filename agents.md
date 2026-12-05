@@ -72,6 +72,22 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - `candidatePaths()` 已用 `Platform.OS === 'android'` 控制 `asset:/` 候选；新增提示音或候选路径时保持这个隔离。
 - 诊断音效问题：release 包里 `console.log` 不转发到 syslog，用 `console.error`（`idevicesyslog` 里按 `JSERR` 搜）才能看到 JS 日志。
 
+## ASR / TTS 的 WS 连接复用（duplex）
+
+服务端 `/voice/v1/ws/inference`（文档 `https://25946kt718.goho.co/docs/ws`）是**长连接、可复用**：
+
+- `task-started` 固定回 `streaming:"duplex"`；`task-finished` / `task-failed` **都不关闭连接**，可在同一连接上用**新 `task_id`** 连续发下一个 `run-task`。
+- 服务端所有响应 header **都回传 `task_id`**，客户端按它做严格迟到隔离。
+- 「duplex」指信道全双工（上下行同时），**不是并发多 task**——同一连接同一时刻只能跑一个 task。
+- 客户端因此**不能每轮 close+新建 WS**（每轮握手 0.5~1s，音频进 pending 时序混乱，表现为「重新唤醒第一句顺、后续识别不了」）。
+
+实现约定：
+
+- **ASR**（`src/core/voice/adapters/streamingAsr.ts`）：单连接多轮。每轮 `startTurn()` 发新 `run-task` + 等 task-started；中断用 `abortTurn()` 不关连接；`finish()` 幂等；`task-finished` 只在 `finish()` 在途时上报，靠 `task_id` + turnGen 隔离上一轮迟到消息。插话 `transcribeSegment()` 仍用独立实例，严禁主实例调用。
+- **TTS**（`src/core/voice/adapters/ttsConnPool.ts`）：N=3 连接池保留多段并行合成。每段借一条连接，`task-finished` 后 `release()` 归还；失败/超时走 `invalidate()`（关连接，因为服务端仍可能迟到推帧）；`ApiTts.stop()` 调 `invalidateTtsPool()` 作废在途。`streamingTts.ts` 是薄包装。
+- **VoiceSession**：`ensureStreamingAsr()` 连接活着就复用、死了才重建；各入口用 `openAsrTurn(force?)`；成功定稿只 `finish()` 不 close；HTTP 兜底保留独立实例。
+- TTS 改动涉及音量红线（WAV 头重写、淡入淡出逻辑必须保持原样），改完确认播报音量正常。
+
 ## 统一构建 / 安装脚本
 
 ```bash

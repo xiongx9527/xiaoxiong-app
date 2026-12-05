@@ -146,7 +146,10 @@ export function createRnAiHandler(): AiHandler | null {
 
     // 用 AgentScope 的 replyStream 事件流驱动按句播报
     const stream = agent.replyStream({ msgs: [...historyMsgs, incoming] });
-    let oauthTriggered = false; // 授权工具已调用：工具秒回弹框，停止后续生成避免超时/重复弹框
+    // 授权工具：TOOL_CALL_START 在工具执行前产出，不能在此中断（否则工具 call 根本不执行、
+    // 确认框弹不出来）。记录 id，等 TOOL_RESULT_END（工具已执行完、框已弹）再停 agent。
+    let oauthToolCallId: string | null = null;
+    let oauthTriggered = false;
     while (true) {
       const { value: event, done } = await stream.next();
       if (done) {
@@ -162,9 +165,13 @@ export function createRnAiHandler(): AiHandler | null {
         break;
       }
       const ev = event as AgentEvent;
-      // 授权工具一调用就停：工具已弹确认框并秒回，再让 agent 生成一轮既慢（累计触发 12s
-      // 超时）又给 LLM 重复调工具的机会。提示语由客户端直接 emit，不依赖服务端 skill。
+      // 记录授权工具的 call id（此时工具还没执行，只记 id 不中断）
       if (ev.type === EventType.TOOL_CALL_START && isOAuthAuthorizeTool((ev as { tool_call_name?: string }).tool_call_name)) {
+        oauthToolCallId = (ev as { tool_call_id?: string }).tool_call_id ?? null;
+      }
+      // 工具执行完成（确认框已弹出）才停 agent：避免第二轮 LLM 生成累计触发 12s 超时，
+      // 也断掉 LLM 重复调工具的机会。提示语由客户端直接 emit。
+      if (ev.type === EventType.TOOL_RESULT_END && oauthToolCallId && (ev as { tool_call_id?: string }).tool_call_id === oauthToolCallId) {
         oauthTriggered = true;
         break;
       }

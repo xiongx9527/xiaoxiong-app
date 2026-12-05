@@ -10,7 +10,7 @@ import type { ApiEndpointConfig } from '../../../config';
 import { getApiKey } from '../../../config';
 import { Paths, File } from 'expo-file-system';
 import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
-import { synthesizeStreamingTts } from './streamingTts';
+import { synthesizeStreamingTts, invalidateTtsPool, ttsPoolGeneration } from './streamingTts';
 import { stopAudioFile } from '../../audio/sootheSounds';
 
 /** 播报生命周期回调（由 VoiceSession 注入）：真正出声开始时停慢提示；播完时结束 speaking 态 */
@@ -116,13 +116,18 @@ export class ApiTts implements ITts {
     return f.uri;
   }
 
-  /** 合成单段：统一走 WS（后端已做上游 WS 连接池复用，首帧 510ms→280ms），HTTP 仅兜底。 */
+  /** 合成单段：走 WS 连接池（长连接复用），HTTP 仅兜底。 */
   private async synthesize(text: string): Promise<string> {
+    const myPoolGen = ttsPoolGeneration();
     try {
       // onStart 不在这里开 ducking：并行合成时首帧到达顺序 ≠ 串行播放顺序，
       // 由 playTask 真正播放前统一 notifyTtsStart，保证门控与播放时序一致。
       return await synthesizeStreamingTts(text, { api: this.cfg, voice: this.cfg.voice });
-    } catch {
+    } catch (e) {
+      // stop() 作废在途后不能走 HTTP 兜底，否则会把被打断的内容重新合成播出来
+      if (ttsPoolGeneration() !== myPoolGen || (e as Error)?.message === 'TTS 已停止') {
+        throw new Error('TTS 已停止');
+      }
       return this.synthesizeHttp(text); // HTTP 兜底：WS 失败才用
     }
   }
@@ -167,11 +172,12 @@ export class ApiTts implements ITts {
     }
   }
 
-  /** 终止一切：作废队列所有段 + 停止当前播放 */
+  /** 终止一切：作废队列所有段 + 作废在途合成连接 + 停止当前播放 */
   async stop(): Promise<void> {
     this.playing = false;
     this.epoch++;
     pendingSegments = 0;
+    invalidateTtsPool();
     stopAudioFile();
   }
 

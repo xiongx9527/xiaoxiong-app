@@ -109,7 +109,13 @@ class McpSession {
     const key = getApiKey(this.cfg.apiKey);
     if (key) h.Authorization = `Bearer ${key}`;
     // 用户级 token：请求头名由服务端授权工具返回（不写死），网关透传给上游
-    if (oauthTokenCache && oauthTokenHeaderCache) h[oauthTokenHeaderCache] = `Bearer ${oauthTokenCache}`;
+    if (oauthTokenCache && oauthTokenHeaderCache) {
+      h[oauthTokenHeaderCache] = `Bearer ${oauthTokenCache}`;
+      oauthDebug.tokenState = `带token:${oauthTokenHeaderCache}:${oauthTokenCache.slice(0, 6)}`;
+    } else {
+      oauthDebug.tokenState = `无token cache=${!!oauthTokenCache} hdr=${oauthTokenHeaderCache}`;
+      // 状态写入 oauthDebug.tokenState，不刷 ERR 红字
+    }
     return h;
   }
 
@@ -261,13 +267,28 @@ let configRef: McpConfig | null = null;
 let cachedTools: { tools: Array<{ name: string; description?: string; inputSchema?: unknown }>; at: number } | null = null;
 const TOOLS_CACHE_MS = 5 * 60 * 1000; // 5 分钟，与 skill 缓存一致
 /** 用户 OAuth token 缓存（askdata）：授权后或 App 启动时载入，MCP 请求同步注入 */
+/** OAUTH 诊断（真机 debug 面板显示）：log 只记授权链路事件，tokenState 单独记请求状态，互不刷掉 */
+export const oauthDebug = { log: '', tokenState: '' };
+export function oauthLog(s: string): void {
+  oauthDebug.log = (oauthDebug.log + ' | ' + s).slice(-400);
+}
+
 let oauthTokenCache: string | null = null;
 /** 用户 token 的请求头名：由服务端 oauth_authorize_url 返回，不写死在客户端 */
 let oauthTokenHeaderCache: string | null = null;
 /** 更新 MCP 请求携带的用户 token（授权成功后调用） */
-export function setMcpOAuthToken(token: string | null): void { oauthTokenCache = token; }
+export function setMcpOAuthToken(token: string | null): void {
+  oauthTokenCache = token;
+  oauthLog(`setToken:${token ? token.slice(0, 6) : 'null'}`);
+}
+export function getMcpOAuthTokenState(): { hasToken: boolean; header: string | null } {
+  return { hasToken: !!oauthTokenCache, header: oauthTokenHeaderCache };
+}
 /** 更新 token 请求头名（由服务端授权工具返回） */
-export function setMcpOAuthTokenHeader(header: string | null): void { oauthTokenHeaderCache = header; }
+export function setMcpOAuthTokenHeader(header: string | null): void {
+  oauthTokenHeaderCache = header;
+  oauthLog(`setHeader:${header}`);
+}
 /** App 启动时从 secure-store 恢复 token 及其 header 名 */
 export async function restoreMcpOAuthToken(provider = 'askdata'): Promise<void> {
   oauthTokenCache = await getOAuthToken(provider);
