@@ -20,6 +20,8 @@ let ttsSegmentDone: (() => void) | null = null; // 每段播完（喂看门狗�
 let ttsDoneTimer: ReturnType<typeof setTimeout> | null = null;
 /** 队列中待播段数：所有段播完才通知 done（不靠 debounce 时序） */
 let pendingSegments = 0;
+/** 播报队列是否已空（供会话层判断失败段是否还有后续段在播，避免提前收尾隐藏文字） */
+export function isTtsQueueEmpty(): boolean { return pendingSegments <= 0; }
 export function setTtsPlaybackCallbacks(onStart: () => void, onDone: () => void, onSegmentDone?: () => void): void {
   ttsPlaybackStart = onStart;
   ttsPlaybackDone = onDone;

@@ -13,7 +13,6 @@ import { playWavFileViaAec3 } from './aec3';
 
 export type SootheSoundKey =
   | 'llm.failed'    // 暂时想不出来
-  | 'tts.failed'    // 播报出问题
   | 'slow.llm'      // 让我想想
   | 'wake.ack'       // 我在（唤醒问候）
   | 'wake.stillThere'// 还在吗（挽留）
@@ -23,8 +22,6 @@ export type SootheSoundKey =
 void [
   require('../../../assets/sounds/soothe_llm_failed_zh.mp3'),
   require('../../../assets/sounds/soothe_llm_failed_en.mp3'),
-  require('../../../assets/sounds/soothe_tts_failed_zh.mp3'),
-  require('../../../assets/sounds/soothe_tts_failed_en.mp3'),
   require('../../../assets/sounds/soothe_slow_llm_zh.mp3'),
   require('../../../assets/sounds/soothe_slow_llm_en.mp3'),
   require('../../../assets/sounds/greeting_zh.mp3'),
@@ -40,10 +37,6 @@ const SOURCES: Record<SootheSoundKey, { zh: string; en: string }> = {
   'llm.failed': {
     zh: 'bundle:soothe_llm_failed_zh.mp3',
     en: 'bundle:soothe_llm_failed_en.mp3',
-  },
-  'tts.failed': {
-    zh: 'bundle:soothe_tts_failed_zh.mp3',
-    en: 'bundle:soothe_tts_failed_en.mp3',
   },
   'slow.llm': {
     zh: 'bundle:soothe_slow_llm_zh.mp3',

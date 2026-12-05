@@ -23,7 +23,7 @@ import { isBargeInEnabled, getBargeInQueueLength } from '../bargeInConfig';
 import { isAutoExitEnabled } from '../autoExitConfig';
 import { getLlmConfig } from '../llmConfig';
 import { StreamingAsr } from '../voice/adapters/streamingAsr';
-import { setTtsPlaybackCallbacks } from '../voice/adapters/ttsAdapters';
+import { setTtsPlaybackCallbacks, isTtsQueueEmpty } from '../voice/adapters/ttsAdapters';
 import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
 import { stopPlaybackEcho } from '../audio/aec3';
 
@@ -602,8 +602,7 @@ export class VoiceSession {
 
   /**
    * 整段播报统一入口：每句失败都收口到这里，同一轮（generation）只兜底一次。
-   * TTS 合成/播放失败时 enqueue 会 reject —— 不再静默吞掉。
-   * 兜底用本地 MP3（tts.failed），不依赖坏掉的远程 TTS；整段只播一次。
+   * TTS 合成/播放失败时 enqueue 会 reject —— 静默处理，不提示也不切系统 TTS。
    */
   /** TTS 播报文本清洗：去掉 emoji / 特殊符号，避免 TTS 把它们读成奇怪音色或杂音。
    *  屏幕文字（llmDelta）保留原样，只有送 TTS 的文本清洗。 */
@@ -728,18 +727,12 @@ export class VoiceSession {
     if (!spoken) return; // 全是 emoji/符号：不播报
     // 合成开始就喂狗：合成本身可达 7s+，多句串行时不该把下一段合成时间算进超时
     this.feedTtsWatchdog();
-    void this.components.tts.enqueue(spoken).catch(async (e: Error) => {
-      // 不用系统 TTS 兜底：会与远程 TTS 队列里剩余段叠加出双声音（用户明确不要系统播报）。
-      // 播报失败也算「播报结束」：显示失败态并走统一收尾（清 answeringActive / 出队 / 回听态）
-      this.emit('error', undefined, { error: e, phase: 'tts' });
-      if (this.ttsFailureNotifiedGeneration !== gen) {
-        this.ttsFailureNotifiedGeneration = gen;
-        if (isSootheSoundReady('tts.failed')) {
-          this.playPromptMp3('tts.failed');
-        }
-      }
-      // 无论第几句失败，都完成本轮流程（ttsStatus 保持 failed，由 ttsEnd 前的 error 已设置）
-      if (this.phase === 'answering') this.notifySpeechDone(false);
+    void this.components.tts.enqueue(spoken).catch(() => {
+      // 不用系统 TTS 兜底（会与远程 TTS 队列剩余段叠加双声音）。
+      // 不提示「播报出了问题」、不 emit error（用户明确不要失败提示）——静默处理。
+      // 只有队列空了才收尾——多段播报时某段失败、后续段仍在播，
+      // 提前收尾会让 phase 回 listening、文字被隐藏。用 emitEnd=true 避免 UI 标记 failed。
+      if (isTtsQueueEmpty() && this.phase === 'answering') this.notifySpeechDone(true);
     });
   }
 
