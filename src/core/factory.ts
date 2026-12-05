@@ -17,6 +17,7 @@ import { ApiAsr, SherpaAsr } from './voice/adapters/asrAdapters';
 import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { createRnAiHandler } from './ai/RnAiHandler';
 import { setDataListEmitter } from './tools/dataListTool';
+import { setOAuthSuccessHandler } from './auth/oauthFlow';
 import type { VoiceComponents } from './voice/types';
 
 export interface BuiltVoice {
@@ -67,6 +68,8 @@ export function buildVoiceSession(): BuiltVoice {
   const session = new VoiceSession(components, config.session);
   // 系统工具 show_data_list → session 事件：工具执行时 emit dataList 给 App
   setDataListEmitter(p => session.emitDataList(p));
+  // OAuth 授权成功 → 自动续问（校验 turnId，期间被打断则丢弃）
+  setOAuthSuccessHandler((question, turnId) => { void session.askQuestion(question, turnId); });
   return {
     session,
     components,

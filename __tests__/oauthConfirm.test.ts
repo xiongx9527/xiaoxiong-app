@@ -1,0 +1,129 @@
+/**
+ * OAuth 确认框 + 不阻塞 LLM：
+ * - 工具调用同步返回提示，不打开浏览器、不等待回调（避免 12s LLM 超时）
+ * - 只有用户点「去授权」才跳转；成功后回调 question/turnId 供自动续问
+ */
+const mockAlert = jest.fn((..._args: unknown[]) => undefined);
+const mockOpenUrl = jest.fn(async (_url: string) => undefined);
+const mockAddEventListener = jest.fn(
+  (_event: string, _handler: (e: { url: string }) => void) => ({ remove: jest.fn() }),
+);
+const mockGetInitialURL = jest.fn(async () => null);
+
+jest.mock('react-native', () => ({
+  Alert: { alert: (...args: unknown[]) => mockAlert(...args) },
+  Linking: {
+    addEventListener: (...args: unknown[]) => mockAddEventListener(args[0] as string, args[1] as (mockEv: { url: string }) => void),
+    getInitialURL: () => mockGetInitialURL(),
+    openURL: (url: string) => mockOpenUrl(url),
+  },
+}));
+
+jest.mock('../src/core/i18n', () => ({
+  t: (key: string) => key,
+  getLocale: () => 'zh',
+}));
+
+const mockCallDirect = jest.fn(async (name: string) => {
+  if (name.includes('authorize')) {
+    return JSON.stringify({ content: [{ text: JSON.stringify({ authorizeUrl: 'https://auth.test/login', tokenHeader: 'X-TOKEN' }) }] });
+  }
+  return JSON.stringify({ content: [{ text: JSON.stringify({ access_token: 'tok-123' }) }] });
+});
+const mockFindTool = jest.fn(async (purpose: string) => `tool_${purpose}`);
+const mockSaveToken = jest.fn(async (_provider: string, _token: string) => undefined);
+const mockSaveHeader = jest.fn(async (_provider: string, _header: string) => undefined);
+const mockSetToken = jest.fn((_token: string | null) => undefined);
+const mockSetHeader = jest.fn((_header: string | null) => undefined);
+
+jest.mock('../src/core/tools/mcpTool', () => ({
+  callMcpToolDirect: (name: string) => mockCallDirect(name),
+  findMcpTool: (purpose: string) => mockFindTool(purpose),
+  setMcpOAuthToken: (token: string | null) => mockSetToken(token),
+  setMcpOAuthTokenHeader: (header: string | null) => mockSetHeader(header),
+}));
+jest.mock('../src/core/auth/oauthToken', () => ({
+  saveOAuthToken: (provider: string, token: string) => mockSaveToken(provider, token),
+  saveOAuthTokenHeader: (provider: string, header: string) => mockSaveHeader(provider, header),
+}));
+
+import {
+  initOAuthLinkListener,
+  requestOAuthLogin,
+  setOAuthSuccessHandler,
+  setMcpToolContext,
+  getMcpToolContext,
+  createOAuthLoginTool,
+} from '../src/core/auth/oauthFlow';
+
+function flush(): Promise<void> { return new Promise(r => setTimeout(r, 0)); }
+function buttons(): Array<{ text: string; onPress: () => void }> {
+  const calls = mockAlert.mock.calls;
+  return calls[calls.length - 1][2] as Array<{ text: string; onPress: () => void }>;
+}
+
+describe('requestOAuthLogin', () => {
+  let removeListener: () => void;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    setOAuthSuccessHandler(null);
+    removeListener = initOAuthLinkListener();
+  });
+  afterEach(() => removeListener());
+
+  it('同步返回提示，不自动打开浏览器', () => {
+    const ret = requestOAuthLogin('查天气', 5);
+    expect(ret).toBe('oauth.requested');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+    expect(mockOpenUrl).not.toHaveBeenCalled();
+  });
+
+  it('点「取消」不打开浏览器、不回调', async () => {
+    const handler = jest.fn();
+    setOAuthSuccessHandler(handler);
+    requestOAuthLogin('查天气', 5);
+    buttons()[0].onPress(); // 取消
+    await flush();
+    expect(mockOpenUrl).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('点「去授权」才打开浏览器，进行中不重复弹框，成功后回调 question+turnId', async () => {
+    const handler = jest.fn();
+    setOAuthSuccessHandler(handler);
+    requestOAuthLogin('查天气', 5);
+    buttons()[1].onPress(); // 去授权
+    await flush(); await flush();
+    expect(mockOpenUrl).toHaveBeenCalledWith('https://auth.test/login');
+    expect(handler).not.toHaveBeenCalled(); // 还没收到回调
+
+    // 进行中重复调用：返回进行中提示，不重复弹框
+    expect(requestOAuthLogin('查天气', 5)).toBe('oauth.inProgress');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+
+    // 模拟浏览器回调（addEventListener 捕获的 handler）
+    const urlHandler = mockAddEventListener.mock.calls[0][1];
+    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    await flush(); await flush(); await flush();
+    expect(mockSaveToken).toHaveBeenCalledWith('askdata', 'tok-123');
+    expect(handler).toHaveBeenCalledWith('查天气', 5);
+  });
+});
+
+describe('turn context 传递', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('toolkit 绑定的 question/turnId 可被 MCP 拦截取回', () => {
+    const tk = {};
+    setMcpToolContext(tk, () => ({ question: '问数', turnId: 9 }));
+    expect(getMcpToolContext(tk)).toEqual({ question: '问数', turnId: 9 });
+    expect(getMcpToolContext({})).toEqual({ question: '', turnId: -1 });
+  });
+
+  it('本地 oauth_login 工具从 getContext 取问题，秒回不阻塞', async () => {
+    const tool = createOAuthLoginTool(() => ({ question: '问数', turnId: 7 }));
+    const ret = await tool.call();
+    expect(ret).toBe('oauth.requested');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+  });
+});

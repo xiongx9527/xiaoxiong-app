@@ -16,7 +16,7 @@ import { getApiKey, config } from '../../config';
 // 别名避免与工具列表循环变量 t 遮蔽
 import { t as i18nT } from '../i18n';
 import { getOAuthToken, getOAuthTokenHeader } from '../auth/oauthToken';
-import { runOAuthLogin } from '../auth/oauthFlow';
+import { requestOAuthLogin, getMcpToolContext } from '../auth/oauthFlow';
 import { RnMcpTransport } from './mcpTransport';
 
 type McpConfig = NonNullable<AppConfig['mcp']>;
@@ -339,10 +339,12 @@ export function registerToolList(toolkit: Toolkit, cfg: McpConfig, tools: ToolSc
       description: t.description ?? '',
       inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
       call: async (args: Record<string, unknown>): Promise<string> => {
-        // skill 驱动：LLM 按 skill 指引调 oauth_authorize_url 时，客户端拦截走完整授权流程
-        // （服务端工具只返回 URL，LLM 无法自己打开浏览器）。
+        // skill 驱动：LLM 按 skill 指引调 oauth_authorize_url 时，客户端拦截弹确认框
+        // （服务端工具只返回 URL，LLM 无法自己打开浏览器）。工具秒回不阻塞 LLM；
+        // 用户点「去授权」后在后台完成授权，成功后自动续问本轮问题。
         if (t.name.includes('oauth_authorize_url')) {
-          return runOAuthLogin();
+          const ctx = getMcpToolContext(toolkit);
+          return requestOAuthLogin(ctx.question, ctx.turnId);
         }
         try {
           return await session!.callTool(t.name, args);

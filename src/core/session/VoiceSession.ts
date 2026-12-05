@@ -943,14 +943,26 @@ export class VoiceSession {
     return;
   }
 
+  /**
+   * 授权成功后的自动续问：用同一个问题重走 LLM→TTS 正流程，不重复 push history。
+   * expectedTurnId 是发起授权那轮的 generation；若期间用户说话/打断导致 generation 变化则丢弃。
+   */
+  async askQuestion(text: string, expectedTurnId: number): Promise<void> {
+    if (this.disposed || expectedTurnId !== this.generation || !text.trim()) return;
+    if (this.isMainFlowRunning()) await this.interrupt();
+    this.answeringActive = true; // processText 不设；与正常识别成功出栈一致
+    this.emit('asrFinal', text);
+    void this.processText(text, true);
+  }
+
   /** 出队后的正流程：LLM 生成 → TTS 播报。新流程与插话出队共用。 */
-  private async processText(text: string): Promise<void> {
+  private async processText(text: string, skipHistoryPush = false): Promise<void> {
     const { aiHandler, llm } = this.components;
     const retries = config.retryTimes ?? 2;
     const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
     this.setPhase('thinking');
 
-    this.history.push({ role: 'user', content: text });
+    if (!skipHistoryPush) this.history.push({ role: 'user', content: text });
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
 
@@ -995,7 +1007,7 @@ export class VoiceSession {
         reply = await Promise.race([
           withRetry(
             () => aiHandler
-              ? this.runAiHandler(text, onToken, signal)
+              ? this.runAiHandler(text, onToken, signal, gen)
               : llm!.generate(text, onToken, signal),
             {
               retries,
@@ -1073,10 +1085,12 @@ export class VoiceSession {
     text: string,
     onToken: (t: string) => void,
     signal: AbortSignal,
+    turnId: number,
   ): Promise<string> {
     const handler = this.components.aiHandler!;
     const ctx: AiContext = {
       sessionId: this.id,
+      turnId,
       history: this.history,
       signal,
       emit: (e: VoiceEvent) => {

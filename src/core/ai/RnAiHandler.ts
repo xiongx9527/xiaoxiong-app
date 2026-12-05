@@ -19,24 +19,16 @@ import type { AiHandler } from '../voice/types';
 import { config } from '../../config';
 import { RnChatModel } from './RnChatModel';
 import { t, getLocale } from '../i18n';
+import { splitEndSentences } from '../voice/modelPaths';
 import { isThinkEnabled } from '../thinkConfig';
 import { createLocalToolkit } from '../tools';
 import { initRemoteMcp, onMcpResourcesChanged } from '../tools/mcpTool';
+import { setMcpToolContext } from '../auth/oauthFlow';
 import {
   fetchSkillList, fetchSkillDetail, matchSkillsByText,
   skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix,
   type SkillSummary, type RemoteSkill,
 } from '../tools/remoteSkill';
-
-/**
- * 按句末标点断句（。！？.!?），分段送 TTS。
- * 逗号等句中停顿不切——切太碎会产生很多段，段间合成等待导致播报停顿长。
- * 保留标点便于 TTS 自然停顿。返回 [完整句..., 剩余不完整片段]。
- */
-function splitSentences(text: string): string[] {
-  const parts = text.match(/[^。！？.!?\n]+[。！？.!?\n]?/g);
-  return parts?.map(s => s.trim()).filter(Boolean) ?? (text.trim() ? [text.trim()] : []);
-}
 
 /** 渐进披露：清单缓存（refreshMs 复用）；正文按用户问题匹配后按需拉（remoteSkill 内有缓存） */
 let skillListCache: SkillSummary[] = [];
@@ -109,9 +101,14 @@ export function createRnAiHandler(): AiHandler | null {
       signal: ctx.signal,
     });
 
+    // 每轮问题/turnId 的 getter：授权工具（本地 oauth_login + MCP oauth_authorize_url）
+    // 据此在用户确认授权后自动续问本轮问题；每轮新建 toolkit + WeakMap 避免状态串味。
+    const getContext = () => ({ question: text, turnId: ctx.turnId });
+
     // 用 AgentScope 的 Agent 做编排；本地工具箱（定位+时间）+ 远程 MCP 工具（天气/问数等）。
     // 远程 MCP 异步注册（连接+工具发现+探活重连），连不上不影响本地工具与基本对话。
-    const toolkit = createLocalToolkit(config.builtins);
+    const toolkit = createLocalToolkit(config.builtins, getContext);
+    setMcpToolContext(toolkit, getContext);
     await initRemoteMcp(toolkit, config.mcp);
     // 远程 skill 指引（购物/问数等场景的操作规则），失败静默不影响对话
     const skillAddon = await loadSkillAddon(text);
@@ -178,7 +175,7 @@ export function createRnAiHandler(): AiHandler | null {
         full += delta;
         buffer += delta;
         // 按句切分：凑够一句就播，实现边生成边合成
-        const sentences = splitSentences(buffer);
+        const sentences = splitEndSentences(buffer);
         if (sentences.length > 1) {
           for (const s of sentences.slice(0, -1)) emitSentence(s);
           buffer = sentences[sentences.length - 1];

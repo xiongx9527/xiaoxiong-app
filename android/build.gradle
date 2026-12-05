@@ -1,13 +1,23 @@
 buildscript {
     ext {
+        // 本机已装 36.0.0（188M），37.0.0 只有空目录且下载卡住
         buildToolsVersion = "37.0.0"
         minSdkVersion = 24
+        // expo 58 要求 compileSdk 37 及以上
         compileSdkVersion = 37
         targetSdkVersion = 36
-        ndkVersion = "27.1.12297006"
+        // 本机已装 27.0.12077973（2.4G），避免构建时下载 27.1 卡住
+        ndkVersion = "27.0.12077973"
         kotlinVersion = "2.2.0"
     }
     repositories {
+        // 1) 优先复用本机 Maven 缓存（约 20G）
+        mavenLocal()
+        // 2) 新依赖走国内镜像，避免 google/mavenCentral 直连超时
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+        // 3) 镜像未同步的版本兜底
         google()
         mavenCentral()
     }
@@ -19,3 +29,20 @@ buildscript {
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// 统一所有子模块 NDK 版本：AGP 9.2 默认给未声明的库用 28.2，本机只有 27.0，
+// 否则构建会卡在下载 NDK 28.2（Google 源超时）。
+// 必须在 android 插件应用瞬间设置——sherpa 等库在配置阶段就用 ndkVersion 初始化 CMake 工具链。
+gradle.beforeProject { p ->
+    // 所有子项目（含 RN 自动链接的库）都优先走国内镜像，避免 google/mavenCentral 直连超时
+    p.repositories {
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
+        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+    }
+    ["com.android.library", "com.android.application"].each { id ->
+        p.pluginManager.withPlugin(id) {
+            p.extensions.findByName("android")?.ndkVersion = "27.0.12077973"
+        }
+    }
+}

@@ -9,7 +9,7 @@
  * 4. App 层收到 URL 调 handleOAuthCallback(code, state)
  * 5. 调 MCP 工具 oauth_exchange_code 换 token → 存 secure-store → 注入 MCP 请求
  */
-import { Linking } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { z } from 'zod';
 import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader } from '../tools/mcpTool';
 import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
@@ -22,6 +22,44 @@ type PendingResolve = { resolve: (r: string) => void; reject: (e: Error) => void
 let pending: PendingResolve | null = null;
 /** 防重入：同一时刻只允许一个 OAuth 流程，避免 LLM 反复调工具导致多次授权/死循环 */
 let oauthInFlight: Promise<string> | null = null;
+/**
+ * 弹框当次就置位（不是点「去授权」才置位）：LLM 超时后 withRetry 会重起一轮 agent，
+ * 再次调授权工具；若不在这里拦，会连续弹好几次框。取消/授权结束都要清掉，允许下次重新弹。
+ */
+let oauthDialogShown = false;
+
+/** 授权成功后回调（question + 发起轮的 turnId）：由 factory 注册，用于自动续问 */
+type OAuthSuccessHandler = (question: string, turnId: number) => void;
+let oauthSuccessHandler: OAuthSuccessHandler | null = null;
+export function setOAuthSuccessHandler(cb: OAuthSuccessHandler | null): void { oauthSuccessHandler = cb; }
+
+/**
+ * 每轮 toolkit → 本轮问题/turnId 的 getter。toolkit 每轮新建，用 WeakMap 避免全局可变状态串味；
+ * MCP 工具重注册（tools/list、list_changed、探活）时按 toolkit 取回，不会拿到旧问题。
+ */
+type TurnContext = { question: string; turnId: number };
+const toolContext = new WeakMap<object, () => TurnContext>();
+export function setMcpToolContext(toolkit: object, getContext: () => TurnContext): void {
+  toolContext.set(toolkit, getContext);
+}
+export function getMcpToolContext(toolkit: object): TurnContext {
+  return toolContext.get(toolkit)?.() ?? { question: '', turnId: -1 };
+}
+
+/** 工具立即返回的提示（行为约束由 skill 指引给出，这里只描述事实） */
+function requestedMessage(): string {
+  return t('oauth.requested');
+}
+
+/**
+ * 是否为会弹确认框的授权工具（协议语义判定，非业务写死）：
+ * 命中后客户端应停止 agent 后续生成——工具已秒回弹框，再生成一轮既慢又可能重复调工具。
+ */
+export function isOAuthAuthorizeTool(name: string | undefined): boolean {
+  if (!name) return false;
+  const n = name.toLowerCase();
+  return n.includes('oauth') && n.includes('authorize');
+}
 
 /** App 启动时调用：监听 URL scheme 回调 */
 export function initOAuthLinkListener(): () => void {
@@ -49,15 +87,46 @@ export function initOAuthLinkListener(): () => void {
   return () => sub.remove();
 }
 
-/** 执行完整 OAuth 登录流程（供本地工具与 MCP 工具拦截共用） */
+/**
+ * 通用授权入口：立即弹原生确认框，用户点「去授权」才走完整流程（fire-and-forget）。
+ * 工具调用同步返回提示文本，不阻塞 LLM（避免 12s 超时）；授权成功后经 oauthSuccessHandler 自动续问。
+ */
+export function requestOAuthLogin(question: string, turnId: number): string {
+  // 弹框当次就上锁：LLM 重试/重复调用时只返回提示，不再弹第二个框
+  if (oauthDialogShown || oauthInFlight) return t('oauth.inProgress');
+  oauthDialogShown = true;
+  Alert.alert(
+    t('oauth.confirmTitle'),
+    t('oauth.confirmMessage'),
+    [
+      {
+        text: t('oauth.cancel'),
+        style: 'cancel',
+        onPress: () => { oauthDialogShown = false; }, // 取消后允许下次重新弹
+      },
+      {
+        text: t('oauth.goAuthorize'),
+        onPress: () => {
+          if (oauthInFlight) return;
+          oauthInFlight = doOAuthLogin(question, turnId)
+            .catch(() => t('oauth.incomplete'))
+            .finally(() => { oauthInFlight = null; oauthDialogShown = false; });
+        },
+      },
+    ],
+    { cancelable: true, onDismiss: () => { oauthDialogShown = false; } },
+  );
+  return requestedMessage();
+}
+
+/** 执行完整 OAuth 登录流程（保留旧入口；无 question/turnId 时不触发自动续问） */
 export async function runOAuthLogin(): Promise<string> {
-  // 防重入：已有流程在跑就直接复用，避免多次打开浏览器/死循环
   if (oauthInFlight) return oauthInFlight;
   oauthInFlight = doOAuthLogin().finally(() => { oauthInFlight = null; });
   return oauthInFlight;
 }
 
-async function doOAuthLogin(): Promise<string> {
+async function doOAuthLogin(question?: string, turnId?: number): Promise<string> {
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
       const authorizeTool = await findMcpTool('oauth_authorize_url');
       const exchangeTool = await findMcpTool('oauth_exchange_code');
@@ -107,15 +176,23 @@ async function doOAuthLogin(): Promise<string> {
         await saveOAuthTokenHeader('askdata', tokenHeader);
         setMcpOAuthTokenHeader(tokenHeader);
       }
+      // 授权成功：通知上层自动续问（带 question + 发起轮 turnId，上层校验是否仍有效）
+      if (question && oauthSuccessHandler) oauthSuccessHandler(question, turnId ?? -1);
   return t('oauth.success');
 }
 
-/** 本地系统工具：oauth_login —— LLM 发现需要授权时调用 */
-export function createOAuthLoginTool() {
+/**
+ * 本地系统工具：oauth_login —— LLM 发现需要授权时调用。
+ * getContext 由每轮 handler 传入（本轮问题 + turnId），避免全局可变状态串味。
+ */
+export function createOAuthLoginTool(getContext?: () => { question: string; turnId: number }) {
   return {
     name: 'oauth_login',
     description: t('tool.oauthLogin'),
     inputSchema: z.object({}),
-    call: async (): Promise<string> => runOAuthLogin(),
+    call: async (): Promise<string> => {
+      const ctx = getContext?.();
+      return requestOAuthLogin(ctx?.question ?? '', ctx?.turnId ?? -1);
+    },
   };
 }

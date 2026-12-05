@@ -49,6 +49,18 @@ export function resolveModelPath(kind: ModelKind, name?: string): string {
 const DOT = '\u0001';
 
 /**
+ * 按句末标点断句（。！？.!?），逗号等句中停顿不切——切太碎会产生很多段，段间合成等待导致播报停顿长。
+ * 小数点必须保护：数字之间的 "." 不是句号，"23.5" 切开后 TTS 会读成「二十三 五」。
+ * 返回 [完整句..., 剩余不完整片段]，调用方把最后一段留在 buffer 等后续增量。
+ */
+export function splitEndSentences(text: string): string[] {
+  const protectedText = text.replace(/(\d)\.(\d)/g, `$1${DOT}$2`);
+  const parts = protectedText.match(/[^。！？.!?\n]+[。！？.!?\n]?/g);
+  return parts?.map(s => s.trim().split(DOT).join('.')).filter(Boolean)
+    ?? (text.trim() ? [text.trim()] : []);
+}
+
+/**
  * 首段按字数切分时的切点：不能切在数字/小数点中间。
  * 「温度是7.9度」按 5 字切会变成「温度是7.」+「9度」，播报读成「七点…九度」。
  * 遇到切点在数字串内部（含小数点）就往前退，退到安全位置为止。

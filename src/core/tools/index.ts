@@ -16,7 +16,10 @@ export { createCurrentTimeTool, TIME_TOOL_NAME } from './timeTool';
 export { createReadSkillTool, READ_SKILL_TOOL_NAME } from './skillTool';
 
 /** 创建当前会话可用的本地工具箱；builtins 配置可分别关闭定位/时间。 */
-export function createLocalToolkit(builtins?: { location?: boolean; time?: boolean }): Toolkit {
+export function createLocalToolkit(
+  builtins?: { location?: boolean; time?: boolean },
+  getContext?: () => { question: string; turnId: number },
+): Toolkit {
   const tools: Tool[] = [];
   if (builtins?.location !== false) {
     tools.push(createCurrentLocationTool() as unknown as Tool);   // 经纬度（天气/附近用）
@@ -26,7 +29,7 @@ export function createLocalToolkit(builtins?: { location?: boolean; time?: boole
   // 系统工具：skill 驱动展示侧边数据列表（始终注册，不受 builtins 开关控制）
   tools.push(createShowDataListTool() as unknown as Tool);
   // 系统工具：OAuth 登录（问数等工具需要用户授权时调用）
-  tools.push(createOAuthLoginTool() as unknown as Tool);
+  tools.push(createOAuthLoginTool(getContext) as unknown as Tool);
   // 远程 skill 正文读取：本地意图匹配未命中时由 LLM 自行读正文（未配置 skill 服务则不注册）
   if (config.remoteSkills) tools.push(createReadSkillTool() as unknown as Tool);
   return new Toolkit({ tools });

@@ -28,7 +28,8 @@
     "deploy:market": "bash scripts/deploy.sh android market",
     "deploy:github": "bash scripts/deploy.sh all github",
     "brand:replace": "bash scripts/replace-branding.sh",
-    "deps:restore": "bash scripts/restore-build-deps.sh"
+    "deps:restore": "bash scripts/restore-build-deps.sh",
+    "cache:sync": "python3 scripts/sync_gradle_maven_cache.py"
   },
   "dependencies": {
     "@agentscope-ai/agentscope": "^0.0.15",
@@ -49,8 +50,6 @@
     "expo-sqlite": "~58.0.18",
     "react": "19.3.0",
     "react-native": "0.88.1",
-    "react-native-aec3": "0.1.0",
-    "react-native-audio-api": "^1.0.2",
     "react-native-microphone-stream": "^1.0.3",
     "react-native-sound": "^0.13.0",
     "react-native-webview": "^14.0.1",

@@ -11,6 +11,10 @@ jest.mock('../src/core/auth/oauthToken', () => ({
 }));
 jest.mock('../src/core/auth/oauthFlow', () => ({
   runOAuthLogin: jest.fn(async () => ''),
+  requestOAuthLogin: jest.fn(() => ''),
+  getMcpToolContext: jest.fn(() => ({ question: '', turnId: -1 })),
+  setMcpToolContext: jest.fn(),
+  setOAuthSuccessHandler: jest.fn(),
 }));
 jest.mock('../src/core/storage', () => ({
   storage: { getItem: jest.fn(async () => null), setItem: jest.fn(async () => {}) },

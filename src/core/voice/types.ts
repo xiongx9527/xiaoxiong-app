@@ -128,6 +128,8 @@ export type AiHandler = (
 
 export interface AiContext {
   sessionId: string;
+  /** 本轮标识（VoiceSession.generation）：每轮递增，授权成功回调据此判断是否仍有效 */
+  turnId: number;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   signal: AbortSignal;
   emit: (event: VoiceEvent) => void;

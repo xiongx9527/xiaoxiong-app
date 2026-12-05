@@ -72,6 +72,8 @@ export function setSoothePlayer(p: Player): void { player = p; }
 function candidatePaths(fileName: string): string[] {
   const base = Paths.bundle.uri.replace(/\/$/, '');
   return [
+    // Android：react-native-sound 支持 asset:/ 前缀（Sound.kt 用 assets.openFd 读取）
+    `asset:/sounds/${fileName}`,
     `${base}/sounds/${fileName}`,                 // Xcode 资源文件夹引用（6 个唤醒/告别音）
     `${base}/assets/assets/sounds/${fileName}`,   // Metro require 打进 bundle 的资源
   ];

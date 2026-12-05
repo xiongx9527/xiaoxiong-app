@@ -124,6 +124,8 @@ android {
 dependencies {
     // The version of react-native is set by the React Native Gradle Plugin
     implementation("com.facebook.react:react-android")
+    // Expo 模块的注册入口（ExpoModulesPackage），由 Expo autolinking include 进项目
+    implementation(project(":expo"))
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

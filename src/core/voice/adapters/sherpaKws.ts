@@ -58,6 +58,7 @@ export class SherpaKws implements IKws {
     const kws = loadKws();
     if (!kws) throw new Error('KWS module unavailable');
 
+    // Android 传 file:///android_asset/models/kws，由原生 KWSHandler 复制到私有目录后加载
     const res = await kws.init({
       modelDir: this.modelPath,
       modelType: 'zipformer2',
