@@ -525,12 +525,13 @@ function App() {
         />
       </View>
 
-      {/* 底部文字：用主状态判断——听态显示说的话，回答态显示 LLM 吐的字，互斥不重叠 */}
+      {/* 底部文字：生成/回答中显示 LLM 吐的字；听态/完成态只显示正在说的草稿。
+          播报结束（done/listening/idle）不残留识别文字与回答文字。 */}
       <View style={styles.bottomText}>
         <Text style={{ color: c.text, fontSize: fs(m.fontMd), textAlign: 'center' }}>
-          {phase === 'listening' || phase === 'idle'
-            ? (asrDraft || state.transcript) // 听态/待唤醒只显示用户话，退下后不残留旧回答
-            : (state.reply || state.transcript)}
+          {phase === 'thinking' || phase === 'answering'
+            ? (state.reply || asrDraft || state.transcript)
+            : asrDraft}
         </Text>
       </View>
 
