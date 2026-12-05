@@ -641,3 +641,5 @@ stateDiagram-v2
 - **第一步已验证可行**：会话统一为 PlayAndRecord+defaultToSpeaker（去 `Sound.setCategory`、playerSetup 三处 allowsRecording:true），音量正常、唤醒正常。这部分改动保留（`playerSetup.ts`/`sootheSounds.ts`）。
 - **第二步失败已回退**：接 `AudioRecorder({iosVoiceProcessing:true})` 采集直接喂 KWS 后，装机「唤醒不了了」。推测 voice processing 的输出格式/延迟与 KWS（sherpa-onnx 16k）不匹配，或系统 AEC 把近端唤醒词也压掉。不要再加回 `startVoiceMic`/VP 诊断，除非先解决「voice processing 输出能否被 KWS 正确消费」这个前置问题。
 - 诊断（回退后已移除）：曾加 `isVoiceMicActive()`/`startVoiceMic()`、debug 行 `VP:ON/OFF`、`ansKws:N`、`VoiceSession.getAnswerKwsFrames()`。
+- **第三步失败已回退**：把会话管理从 expo-audio 换成 react-native-audio-api 的 `AudioManager.setSystemOptions({mode:'voiceChat',options:['defaultToSpeaker','mixWithOthers']})`（voiceChat 才支持 voice processing），并把 playerSetup 所有 setAudioModeAsync 去掉、audioSession 注入改 no-op。结果装机「音量变小」——即使带 defaultToSpeaker + AGC 已关，**voiceChat mode 本身仍压播放音量**。确认：voiceChat 与「音量正常」底线不可兼得，不要再试 voiceChat mode。
+- **结论（三条路全堵死）**：① 软件 AEC3 no-lock/残留；② 系统 voice processing + default mode 采集 → 唤醒失效；③ voiceChat mode → 音量变小。当前唯一可行：会话 PlayAndRecord+defaultToSpeaker（`066c0c1`）、legacy 纯采集无 AEC、播报期点头像打断。这是物理/系统限制，不是实现能绕过的。
