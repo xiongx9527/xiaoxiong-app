@@ -14,7 +14,6 @@ import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
 import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
 import { isAudioPlaying } from './src/core/audio/sootheSounds';
 import { getTtsConnState } from './src/core/voice/adapters/streamingTts';
-import { getAec3Diag } from './src/core/audio/aec3';
 import { getLastSpokenText } from './src/core/session/VoiceSession';
 import { getStreamingAsrDiag } from './src/core/voice/adapters/streamingAsr';
 import { mcpDebug } from './src/core/tools/mcpTool';
@@ -123,7 +122,6 @@ function App() {
         `idle:stage${idle?.stage ?? 0} 还在吗${stillS}s 退下${exitS}s can:${idle?.canPrompt ? 'Y' : 'N'}${idle?.block ? ' blk:' + idle.block : ''}`,
         `MCP:${mcpDebug.cfg}/${mcpDebug.phase} tools${mcpDebug.count} cli${mcpDebug.clients}${mcpDebug.lastError ? ' err:' + mcpDebug.lastError : ''}`,
         `TTS:${getLastSpokenText().slice(0, 80)}`,
-        `AEC3:${getAec3Diag()}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）
     return () => clearInterval(t);
