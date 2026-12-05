@@ -3,7 +3,7 @@
  * dataList 只是塞进来的一种内容——其他场景复用本壳即可。
  */
 import React, { useState } from 'react';
-import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { t } from '../core/i18n';
 import { useTheme } from './theme';
 
@@ -45,9 +45,15 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
   const { tokens: c } = useTheme();
   const resolved = resolveSceneStyle(scene, style);
   const [expanded, setExpanded] = useState(true);
+  const { width, height } = useWindowDimensions();
+  const landscape = width > height;
 
   return (
-    <View style={[styles.panel, { backgroundColor: c.cardBg, borderColor: c.cardBorder }, !expanded && styles.panelCollapsed]}>
+    <View style={[
+      landscape ? styles.panelLandscape : styles.panelPortrait,
+      { backgroundColor: c.cardBg, borderColor: c.cardBorder },
+      !expanded && (landscape ? styles.panelCollapsedLandscape : styles.panelCollapsedPortrait),
+    ]}>
       <View style={styles.head}>
         {/* 点标题栏收缩/展开 */}
         <TouchableOpacity style={styles.headToggle} onPress={() => setExpanded(v => !v)} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
@@ -70,7 +76,8 @@ export function SidePanel({ scene, style, title, onClose, children }: Props) {
 }
 
 const styles = StyleSheet.create({
-  panel: {
+  // 横屏：右侧浮层（原布局）
+  panelLandscape: {
     position: 'absolute',
     right: 12,
     top: 80,
@@ -81,7 +88,20 @@ const styles = StyleSheet.create({
     padding: 10,
     zIndex: 10,
   },
-  panelCollapsed: { width: 190, maxHeight: undefined },
+  panelCollapsedLandscape: { width: 190, maxHeight: undefined },
+  // 竖屏：光球正下方的横向卡片（光球底部约在屏幕 28% 处），不遮挡光球
+  panelPortrait: {
+    position: 'absolute',
+    top: '32%',
+    left: 12,
+    right: 12,
+    maxHeight: '42%',
+    borderRadius: 16,
+    borderWidth: 1,
+    padding: 10,
+    zIndex: 10,
+  },
+  panelCollapsedPortrait: { maxHeight: undefined },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
   headToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   toggleArrow: { width: 18, height: 24, alignItems: 'center', justifyContent: 'center' },

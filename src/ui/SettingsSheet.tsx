@@ -441,7 +441,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
           </SettingRow>
         </Group>
 
-        <Text style={[styles.footnote, { color: tokens.textMuted, fontSize: fs(m.fontXs) }]}>{t('settings.hint')}</Text>
       </ScrollView>
     </View>
     <Modal visible={previewing} transparent onRequestClose={() => setPreviewing(false)}>
@@ -493,5 +492,4 @@ const styles = StyleSheet.create({
   swatchDot: { width: m.iconSm, height: m.iconSm, borderRadius: m.iconSm / 2 },
   swatchLabel: { fontSize: m.fontSm, fontWeight: '600' },
   swatchCheck: { fontSize: m.fontXs - 2, fontWeight: '700', color: '#fff' },
-  footnote: { fontSize: m.fontXs, lineHeight: 1.5, textAlign: 'center', marginTop: m.xs },
 });

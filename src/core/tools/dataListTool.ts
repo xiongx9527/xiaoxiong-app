@@ -62,6 +62,16 @@ export function createShowDataListTool() {
       payload: z.union([z.string(), z.record(z.string(), z.unknown())]).describe(t('tool.dataListPayload')),
     }),
     call: async (args: { payload: unknown }): Promise<string> => {
+      // 0 条数据时不弹框（不 emit），并明确告诉 LLM「没有数据」，避免误判为格式错误而重试
+      let rawObj: Record<string, unknown> | null = null;
+      try {
+        rawObj = typeof args.payload === 'string'
+          ? JSON.parse(args.payload) as Record<string, unknown>
+          : (args.payload && typeof args.payload === 'object' ? args.payload as Record<string, unknown> : null);
+      } catch { /* 格式错误，下面统一处理 */ }
+      if (rawObj && Array.isArray(rawObj.items) && rawObj.items.length === 0) {
+        return t('tool.dataListEmpty');
+      }
       const payload = parsePayload(args.payload);
       if (!payload) return t('tool.dataListBadFormat');
       emitter?.(payload);

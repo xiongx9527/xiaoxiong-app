@@ -38,7 +38,12 @@ export function DataListPanel({ payload, onClose }: Props) {
 
   return (
     <>
-    <SidePanel scene={payload.scene} style={payload.style} title={payload.skillName} onClose={onClose}>
+    <SidePanel
+      scene={payload.scene}
+      style={payload.style}
+      title={`${payload.skillName ?? t('card.dataList')} · ${t('card.itemCount', { n: String(payload.items.length) })}`}
+      onClose={onClose}
+    >
       <ScrollView style={styles.list} nestedScrollEnabled>
         {payload.items.map((item, i) => (
           <View key={i} style={[

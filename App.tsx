@@ -493,7 +493,7 @@ function App() {
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
-        {/* 与齿轮同一行、横幅居中占 50% 宽；齿轮在左侧，互不遮挡；调试模式无 × 保证始终可见 */}
+        {/* 与齿轮同一行、横幅居中占 70% 宽；齿轮在左侧，互不遮挡；调试模式无 × 保证始终可见 */}
         {netBannerVisible && (!networkBannerDismissed || debug) ? (
           <View style={[styles.networkBanner, { borderColor: c.border }]}>
             <Text style={{ flex: 1, color: netBannerColor, fontSize: 13, textAlign: 'center' }}>{netBannerText}</Text>
@@ -582,7 +582,7 @@ function App() {
 const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24 },
   header: { position: 'relative', height: 44 },
-  networkBanner: { position: 'absolute', left: '25%', width: '50%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
+  networkBanner: { position: 'absolute', left: '15%', width: '70%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
   // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60
   gear: { position: 'absolute', left: 4, top: 4, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
