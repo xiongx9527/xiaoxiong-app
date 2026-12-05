@@ -44,6 +44,8 @@ export interface AppConfig {
     headers?: Record<string, string>;
     keepAliveMs?: number;
     only?: string[];
+    /** 用户 token 请求头名（服务端 oauth_authorize_url 返回时优先用返回的；这里作兜底配置） */
+    oauthTokenHeader?: string;
   };
   /** 远程 Skill 清单地址（返回 { skills: [...] }） */
   remoteSkills?: { baseUrl?: string; apiKey?: string; retryCount?: number; refreshMs?: number };

@@ -10,6 +10,8 @@ import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
 import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
 import { warmSkillCache } from './src/core/ai/RnAiHandler';
+import { initOAuthLinkListener } from './src/core/auth/oauthFlow';
+import { restoreMcpOAuthToken } from './src/core/tools/mcpTool';
 import { DataListPanel } from './src/ui/DataListPanel';
 import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
@@ -150,6 +152,8 @@ function App() {
     let instance: ReturnType<typeof buildVoiceSession> | null = null;
     installPlayers(); // 真机播放器注入（expo-audio + expo-speech）
     warmSkillCache(); // 远程 skill 后台预热（fire-and-forget，不阻塞启动/对话）
+    void restoreMcpOAuthToken(); // 恢复用户 OAuth token（若有），MCP 请求自动带上
+    const offOAuth = initOAuthLinkListener(); // OAuth 授权回调监听（xiaoxiongapp://oauth/callback）
     void loadWakeConfig().catch(() => undefined); // 加载页面可配的唤醒超时
     void loadFontConfig().catch(() => undefined); // 加载页面可配的字体大小
     void loadBgConfig().catch(() => undefined); // 加载页面可配的背景
@@ -292,6 +296,7 @@ function App() {
     return () => {
       disposed = true;
       off();
+      offOAuth();
       if (instance) void instance.session.stop();
       stopMic();
       void stopPlayback();

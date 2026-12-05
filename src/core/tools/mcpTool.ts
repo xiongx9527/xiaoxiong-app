@@ -10,8 +10,10 @@
  */
 import type { Toolkit } from '@agentscope-ai/agentscope/tool';
 import type { AppConfig } from '../../config';
-import { getApiKey } from '../../config';
+import { getApiKey, config } from '../../config';
 import { getLocale } from '../i18n';
+import { getOAuthToken, getOAuthTokenHeader } from '../auth/oauthToken';
+import { runOAuthLogin } from '../auth/oauthFlow';
 
 type McpConfig = NonNullable<AppConfig['mcp']>;
 
@@ -45,6 +47,8 @@ class McpSession {
     };
     const key = getApiKey(this.cfg.apiKey);
     if (key) h.Authorization = `Bearer ${key}`;
+    // 用户级 token：请求头名由服务端授权工具返回（不写死），网关透传给上游
+    if (oauthTokenCache && oauthTokenHeaderCache) h[oauthTokenHeaderCache] = `Bearer ${oauthTokenCache}`;
     if (this.sessionId) h['mcp-session-id'] = this.sessionId;
     return h;
   }
@@ -115,6 +119,25 @@ let probing = false;
 let stopped = false;
 let toolkitRef: Toolkit | null = null;
 let configRef: McpConfig | null = null;
+/** 用户 OAuth token 缓存（askdata）：授权后或 App 启动时载入，MCP 请求同步注入 */
+let oauthTokenCache: string | null = null;
+/** 用户 token 的请求头名：由服务端 oauth_authorize_url 返回，不写死在客户端 */
+let oauthTokenHeaderCache: string | null = null;
+/** 更新 MCP 请求携带的用户 token（授权成功后调用） */
+export function setMcpOAuthToken(token: string | null): void { oauthTokenCache = token; }
+/** 更新 token 请求头名（由服务端授权工具返回） */
+export function setMcpOAuthTokenHeader(header: string | null): void { oauthTokenHeaderCache = header; }
+/** App 启动时从 secure-store 恢复 token 及其 header 名 */
+export async function restoreMcpOAuthToken(provider = 'askdata'): Promise<void> {
+  oauthTokenCache = await getOAuthToken(provider);
+  oauthTokenHeaderCache = await getOAuthTokenHeader(provider) ?? config.mcp?.oauthTokenHeader ?? null;
+}
+
+/** 直接调用一个已注册的远程 MCP 工具（供本地系统工具如 oauth_login 内部调用） */
+export async function callMcpToolDirect(name: string, args: Record<string, unknown>): Promise<string> {
+  if (!session) throw new Error('MCP 未初始化');
+  return session.callTool(name, args);
+}
 
 /** 统计 toolkit 里 MCP 工具数（name 带 __ 前缀）。 */
 export function mcpToolCount(toolkit: Toolkit): number {
@@ -151,6 +174,11 @@ async function registerTools(toolkit: Toolkit, cfg: McpConfig): Promise<void> {
       description: t.description ?? '',
       inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
       call: async (args: Record<string, unknown>): Promise<string> => {
+        // 服务端 oauth_authorize_url 只返回授权 URL，LLM 无法自己打开浏览器。
+        // 客户端拦截：改走完整 OAuth 流程（打开浏览器→接收回调→换 token→存储）。
+        if (t.name.includes('oauth_authorize_url')) {
+          return runOAuthLogin();
+        }
         try {
           return await session!.callTool(t.name, args);
         } catch (e) {

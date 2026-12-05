@@ -7,6 +7,7 @@ import type { Tool } from '@agentscope-ai/agentscope/tool';
 import { createCurrentLocationTool, createReverseGeocodeTool } from './locationTool';
 import { createCurrentTimeTool } from './timeTool';
 import { createShowDataListTool } from './dataListTool';
+import { createOAuthLoginTool } from '../auth/oauthFlow';
 
 export { createCurrentLocationTool, createReverseGeocodeTool, LOCATION_TOOL_NAME, REVERSE_GEOCODE_TOOL_NAME } from './locationTool';
 export { createCurrentTimeTool, TIME_TOOL_NAME } from './timeTool';
@@ -21,5 +22,7 @@ export function createLocalToolkit(builtins?: { location?: boolean; time?: boole
   if (builtins?.time !== false) tools.push(createCurrentTimeTool() as unknown as Tool);
   // 系统工具：skill 驱动展示侧边数据列表（始终注册，不受 builtins 开关控制）
   tools.push(createShowDataListTool() as unknown as Tool);
+  // 系统工具：OAuth 登录（问数等工具需要用户授权时调用）
+  tools.push(createOAuthLoginTool() as unknown as Tool);
   return new Toolkit({ tools });
 }
