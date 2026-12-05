@@ -18,6 +18,7 @@ import { Paths, File } from 'expo-file-system';
 import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import type { ApiEndpointConfig } from '../../../config';
 import { getApiKey } from '../../../config';
+import { fadePcmEdges } from './pcmFade';
 
 const OPEN_TIMEOUT_MS = 8000;
 const TTS_TIMEOUT_MS = 30000;
@@ -92,6 +93,8 @@ export async function synthesizeStreamingTts(
       const bits = hasHeader ? dv.getUint16(34, true) : 16;
       const pcm = hasHeader ? merged.slice(44) : merged;
       if (pcm.length < 256) { ttsConnState = 'failed'; reject(new Error('流式 TTS 无有效 PCM 数据')); return; } // 空帧/仅头不算成功
+      // 首尾淡入淡出：消除每句开头「哒」的爆音（服务端 TTS 首样本突变）
+      fadePcmEdges(pcm, sampleRate, bits);
       const wav = new Uint8Array(44 + pcm.length);
       const wv = new DataView(wav.buffer);
       const ascii = (s: string, at: number) => { for (let i = 0; i < s.length; i++) wv.setUint8(at + i, s.charCodeAt(i)); };
