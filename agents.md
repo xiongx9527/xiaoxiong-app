@@ -63,6 +63,15 @@ npm run brand:replace -- /path/to/new-icon.png [可选：/path/to/new-splash-log
 
 ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使用已从依赖中移除。
 
+## 静态提示音资源（按平台隔离路径）
+
+`assets/sounds/` 的中英文安抚音（唤醒「我在」、还在吗、再见、让我想想等）由 `src/core/audio/sootheSounds.ts` 播放。候选路径必须按平台隔离：
+
+- **Android**：`asset:/sounds/<file>` 可用（`react-native-sound` 用 `assets.openFd` 读取）。
+- **iOS**：**绝不能**把 `asset:/` 路径传给 `RNSound.prepare`——iOS 用 `NSURL` 解析这个非法 scheme 会在原生层抛 `NSException`（`getCharacters:range:` 越界），直接 SIGABRT 崩溃，且不是回调 error，`tryNext` 兜底接不住。iOS 只用 `${Paths.bundle.uri}/sounds/<file>` 和 `${Paths.bundle.uri}/assets/assets/sounds/<file>`。
+- `candidatePaths()` 已用 `Platform.OS === 'android'` 控制 `asset:/` 候选；新增提示音或候选路径时保持这个隔离。
+- 诊断音效问题：release 包里 `console.log` 不转发到 syslog，用 `console.error`（`idevicesyslog` 里按 `JSERR` 搜）才能看到 JS 日志。
+
 ## 统一构建 / 安装脚本
 
 ```bash

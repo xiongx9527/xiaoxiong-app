@@ -7,6 +7,7 @@
  */
 
 import { getLocale } from '../i18n';
+import { Platform } from 'react-native';
 import Sound from 'react-native-sound';
 import { Paths } from 'expo-file-system';
 import { playWavFileViaAec3 } from './aec3';
@@ -71,9 +72,11 @@ export function setSoothePlayer(p: Player): void { player = p; }
 /** 音频资源可能被放到两个位置：Xcode 资源引用 / sounds/，或 Metro bundle / assets/assets/sounds/ */
 function candidatePaths(fileName: string): string[] {
   const base = Paths.bundle.uri.replace(/\/$/, '');
+  // asset:/ 是 Android 专用 scheme；iOS 的 RNSound.prepare 用 NSURL 解析它会在
+  // 原生层抛 NSException（igit getCharacters:range 越界）直接崩溃，不能作为 iOS 候选。
+  const androidAsset = Platform.OS === 'android' ? [`asset:/sounds/${fileName}`] : [];
   return [
-    // Android：react-native-sound 支持 asset:/ 前缀（Sound.kt 用 assets.openFd 读取）
-    `asset:/sounds/${fileName}`,
+    ...androidAsset,
     `${base}/sounds/${fileName}`,                 // Xcode 资源文件夹引用（6 个唤醒/告别音）
     `${base}/assets/assets/sounds/${fileName}`,   // Metro require 打进 bundle 的资源
   ];

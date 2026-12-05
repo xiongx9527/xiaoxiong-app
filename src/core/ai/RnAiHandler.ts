@@ -23,7 +23,7 @@ import { splitEndSentences } from '../voice/modelPaths';
 import { isThinkEnabled } from '../thinkConfig';
 import { createLocalToolkit } from '../tools';
 import { initRemoteMcp, onMcpResourcesChanged } from '../tools/mcpTool';
-import { setMcpToolContext } from '../auth/oauthFlow';
+import { setMcpToolContext, isOAuthAuthorizeTool } from '../auth/oauthFlow';
 import {
   fetchSkillList, fetchSkillDetail, matchSkillsByText,
   skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix,
@@ -146,6 +146,7 @@ export function createRnAiHandler(): AiHandler | null {
 
     // 用 AgentScope 的 replyStream 事件流驱动按句播报
     const stream = agent.replyStream({ msgs: [...historyMsgs, incoming] });
+    let oauthTriggered = false; // 授权工具已调用：工具秒回弹框，停止后续生成避免超时/重复弹框
     while (true) {
       const { value: event, done } = await stream.next();
       if (done) {
@@ -161,6 +162,12 @@ export function createRnAiHandler(): AiHandler | null {
         break;
       }
       const ev = event as AgentEvent;
+      // 授权工具一调用就停：工具已弹确认框并秒回，再让 agent 生成一轮既慢（累计触发 12s
+      // 超时）又给 LLM 重复调工具的机会。提示语由客户端直接 emit，不依赖服务端 skill。
+      if (ev.type === EventType.TOOL_CALL_START && isOAuthAuthorizeTool((ev as { tool_call_name?: string }).tool_call_name)) {
+        oauthTriggered = true;
+        break;
+      }
       // 思考链（reasoning）：仅「深度思考」开关开启时才 emit 到思考框
       if (ev.type === EventType.THINKING_BLOCK_DELTA && isThinkEnabled()) {
         const delta = (ev as { delta?: string }).delta ?? '';
@@ -181,6 +188,15 @@ export function createRnAiHandler(): AiHandler | null {
           buffer = sentences[sentences.length - 1];
         }
       }
+    }
+    if (oauthTriggered) {
+      // 终止 agent 的 generator（不再消费后续 LLM 生成），避免残留请求/重复调工具
+      void stream.return?.(undefined as never).catch(() => {});
+      // 客户端直接给用户一句提示（不依赖服务端 skill 是否写了这句）
+      const hint = t('oauth.requested');
+      ctx.emit({ type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: hint });
+      ctx.onSentence?.(hint);
+      return hint;
     }
     if (buffer.trim()) emitSentence(buffer);
     return full;

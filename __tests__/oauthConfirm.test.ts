@@ -49,6 +49,7 @@ jest.mock('../src/core/auth/oauthToken', () => ({
 
 import {
   initOAuthLinkListener,
+  resetOAuthDialog,
   requestOAuthLogin,
   setOAuthSuccessHandler,
   setMcpToolContext,
@@ -66,6 +67,7 @@ describe('requestOAuthLogin', () => {
   let removeListener: () => void;
   beforeEach(() => {
     jest.clearAllMocks();
+    resetOAuthDialog();
     setOAuthSuccessHandler(null);
     removeListener = initOAuthLinkListener();
   });
@@ -111,7 +113,7 @@ describe('requestOAuthLogin', () => {
 });
 
 describe('turn context 传递', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => { jest.clearAllMocks(); resetOAuthDialog(); });
 
   it('toolkit 绑定的 question/turnId 可被 MCP 拦截取回', () => {
     const tk = {};

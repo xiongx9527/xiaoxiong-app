@@ -27,6 +27,8 @@ let oauthInFlight: Promise<string> | null = null;
  * 再次调授权工具；若不在这里拦，会连续弹好几次框。取消/授权结束都要清掉，允许下次重新弹。
  */
 let oauthDialogShown = false;
+/** 重置弹框锁（测试用；真实场景由取消/授权结束清除） */
+export function resetOAuthDialog(): void { oauthDialogShown = false; oauthInFlight = null; }
 
 /** 授权成功后回调（question + 发起轮的 turnId）：由 factory 注册，用于自动续问 */
 type OAuthSuccessHandler = (question: string, turnId: number) => void;
