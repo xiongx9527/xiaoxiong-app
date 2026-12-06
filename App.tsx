@@ -4,7 +4,8 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Image, Modal, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { WebView } from 'react-native-webview';
 import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
 import { hintFor, initLocale, onLocaleChange, t, getLocale } from './src/core/i18n';
@@ -82,6 +83,7 @@ function App() {
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   const [reportCollapsed, setReportCollapsed] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(false);
+  const [linkUrl, setLinkUrl] = useState<string | null>(null); // 系统工具 open_link：用户确认后打开的 WebView 链接
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -201,6 +203,10 @@ function App() {
         setDataList(p);
         setDataReport(null); // 互斥：打开数据列表关掉报表
         setListCollapsed(false);
+      }
+      if (e.type === 'openLink') {
+        const url = (e.metadata as { url?: string } | undefined)?.url;
+        if (url) setLinkUrl(url);
       }
       if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); } // 新一轮重置失败标记
       if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
@@ -392,6 +398,10 @@ function App() {
           setDataList(p);
           setDataReport(null);
           setListCollapsed(false);
+          }
+        if (e.type === 'openLink') {
+          const url = (e.metadata as { url?: string } | undefined)?.url;
+          if (url) setLinkUrl(url);
           }
         if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); }
         if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
@@ -633,6 +643,15 @@ function App() {
     <View style={[styles.page, { backgroundColor: c.bg }]}>
       {bgLayer}
       {screen}
+      {/* 系统工具 open_link：用户确认后 App 内 WebView 打开链接，顶部返回关闭 */}
+      <Modal visible={!!linkUrl} animationType="slide" onRequestClose={() => setLinkUrl(null)}>
+        <View style={[styles.linkHead, { backgroundColor: c.bg, borderColor: c.cardBorder }]}>
+          <TouchableOpacity onPress={() => setLinkUrl(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={{ color: c.accent, fontSize: 16 }}>‹ {t('card.back')}</Text>
+          </TouchableOpacity>
+        </View>
+        {linkUrl ? <WebView source={{ uri: linkUrl }} style={styles.linkWeb} /> : null}
+      </Modal>
     </View>
   );
 }
@@ -654,6 +673,8 @@ const styles = StyleSheet.create({
   glow: { position: 'absolute', top: 0, left: 0, right: 0, height: 260, opacity: 0.9 },
   bgImageAbs: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.28 },
   bgFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  linkHead: { paddingHorizontal: 16, paddingTop: 40, paddingBottom: 10, borderBottomWidth: 1 },
+  linkWeb: { flex: 1 },
 });
 
 export default App;

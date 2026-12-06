@@ -18,6 +18,7 @@ import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { createRnAiHandler } from './ai/RnAiHandler';
 import { setDataReportEmitter } from './tools/dataReportTool';
 import { setDataListEmitter } from './tools/dataListTool';
+import { setOpenLinkEmitter } from './tools/openLinkTool';
 import { setOAuthSuccessHandler } from './auth/oauthFlow';
 import type { VoiceComponents } from './voice/types';
 
@@ -71,6 +72,8 @@ export function buildVoiceSession(): BuiltVoice {
   setDataReportEmitter(p => session.emitDataReport(p));
   // 系统工具 show_data_list → session 事件：工具执行时 emit dataList 给 App（好价等侧边列表）
   setDataListEmitter(p => session.emitDataList(p));
+  // 系统工具 open_link → session 事件：用户确认后 emit 给 App 打开 WebView
+  setOpenLinkEmitter(url => session.emitOpenLink(url));
   // OAuth 授权成功 → 自动续问（校验 turnId，期间被打断则丢弃）
   setOAuthSuccessHandler((question, turnId) => { void session.askQuestion(question, turnId); });
   return {

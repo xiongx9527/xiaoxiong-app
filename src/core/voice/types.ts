@@ -33,6 +33,7 @@ export type VoiceEventType =
   | 'bargeIn' // 用户打断
   | 'dataReport' // skill 驱动的系统工具 show_data_report 触发的报表展示（光球下方，含追问按钮）
   | 'dataList' // skill 驱动的系统工具 show_data_list 触发的侧边列表（好价等场景）
+  | 'openLink' // 系统工具 open_link：用户确认后在 App 内 WebView 打开链接
   | 'error';
 
 /** 数据列表条目（追问列表等） */

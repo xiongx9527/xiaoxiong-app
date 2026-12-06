@@ -8,6 +8,7 @@ import { createCurrentLocationTool, createReverseGeocodeTool } from './locationT
 import { createCurrentTimeTool } from './timeTool';
 import { createShowDataReportTool } from './dataReportTool';
 import { createShowDataListTool } from './dataListTool';
+import { createOpenLinkTool } from './openLinkTool';
 import { createReadSkillTool } from './skillTool';
 import { createOAuthLoginTool } from '../auth/oauthFlow';
 import { config } from '../../config';
@@ -32,6 +33,7 @@ export function createLocalToolkit(
   // - show_data_list：列表数据（好价等），侧边浮层，条目可打开/复制链接，title 由 skill 动态传入
   tools.push(createShowDataReportTool() as unknown as Tool);
   tools.push(createShowDataListTool() as unknown as Tool);
+  tools.push(createOpenLinkTool() as unknown as Tool); // 通用打开链接（弹确认框）
   // 系统工具：OAuth 登录（问数等工具需要用户授权时调用）
   tools.push(createOAuthLoginTool(getContext) as unknown as Tool);
   // 远程 skill 正文读取：本地意图匹配未命中时由 LLM 自行读正文（未配置 skill 服务则不注册）

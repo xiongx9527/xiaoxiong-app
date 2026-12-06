@@ -238,6 +238,11 @@ export class VoiceSession {
     this.emit('dataList', undefined, { payload });
   }
 
+  /** 系统工具 open_link 触发：用户确认后向 UI 发打开链接事件（App 内 WebView） */
+  emitOpenLink(url: string): void {
+    this.emit('openLink', undefined, { url });
+  }
+
   private emit(type: VoiceEvent['type'], text?: string, metadata?: Record<string, unknown>): void {
     // 记录本轮 payload：dataReport/dataList 在 LLM 生成中 emit，早于 assistant 回复落库
     if (type === 'dataReport' || type === 'dataList') {
