@@ -88,6 +88,16 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - **VoiceSession**：`ensureStreamingAsr()` 连接活着就复用、死了才重建；各入口用 `openAsrTurn(force?)`；成功定稿只 `finish()` 不 close；HTTP 兜底保留独立实例。
 - TTS 改动涉及音量红线（WAV 头重写、淡入淡出逻辑必须保持原样），改完确认播报音量正常。
 
+## 数据报表展示（2026-12-06，仿 app-product）
+
+- 系统工具 **`show_data_report`**（`src/core/tools/dataReportTool.ts`）由 LLM 调，把 `columns/rows/chartType/title` 原样传入；客户端 emit `dataReport` 事件，`App.tsx` 在**光球下方**渲染 `DataReportPanel.tsx`（不是右侧浮层）。
+- **`show_data_list` 已恢复**（`src/core/tools/dataListTool.ts`），专供**侧边列表 + 打开/复制链接**场景（好价 `smzdm-shopping`），`DataListPanel` / `SidePanel` 同时保留。问数报表仍走 `show_data_report`，不要用 `show_data_list` 显示报表。
+- `show_data_list` 的 payload **`title` 由 skill 动态传入**（如「今日好价 · 耳机」），客户端 `DataListPanel` 显示 `payload.title ?? payload.skillName ?? 兜底「数据列表」`——skill 不传就只能显示兜底文案。追问列表标题走 `show_data_report` 的 `followUpsTitle`。
+- skill 正文由服务端维护；`docs/superpowers/specs/` 下有可整篇替换的全文：`2026-12-06-show-data-report-skill.md`（问数）、`2026-12-06-smzdm-shopping-skill.md`（好价）。
+- 图表库：`react-native-chart-kit` + `react-native-svg`（**原生依赖**，新增后必须 `npm run build:ios:ipa` 完整构建 pod install，JS 快构不生效）。
+- 数据模型仿 app-product：chart 第一列 x、其余全数值列 y；`chartType` 仅 column/bar/line，pie/无数值 y 回退明细表；纯函数在 `src/core/report/chartModel.ts`。
+- 报表不跨轮：新一轮 `asr.final` 清空 dataReport。不碰音频链路（音量红线）。
+
 ## 统一构建 / 安装脚本
 
 ```bash

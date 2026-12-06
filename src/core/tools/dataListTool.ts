@@ -47,6 +47,8 @@ function parsePayload(raw: unknown): DataListPayload | null {
   }
   if (!items.length) return null;
   const payload: DataListPayload = { items };
+  // title 由 skill 动态传入，优先于 skillName / 兜底文案「数据列表」
+  if (typeof obj.title === 'string' && obj.title.trim()) payload.title = obj.title.trim();
   if (typeof obj.scene === 'string' && obj.scene.trim()) payload.scene = obj.scene.trim();
   if (typeof obj.skillName === 'string' && obj.skillName.trim()) payload.skillName = obj.skillName.trim();
   const style = parseStyle(obj.style);

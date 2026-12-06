@@ -14,9 +14,11 @@ import { useTheme } from './theme';
 interface Props {
   payload: DataListPayload;
   onClose: () => void;
+  /** 点条目文字触发追问（推荐追问场景），把 title 作为问题送回 LLM */
+  onSelect?: (title: string) => void;
 }
 
-export function DataListPanel({ payload, onClose }: Props) {
+export function DataListPanel({ payload, onClose, onSelect }: Props) {
   const { tokens: c } = useTheme();
   const accent = payload.style?.accent ?? '#5b8cff';
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
@@ -41,7 +43,7 @@ export function DataListPanel({ payload, onClose }: Props) {
     <SidePanel
       scene={payload.scene}
       style={payload.style}
-      title={`${payload.skillName ?? t('card.dataList')} · ${t('card.itemCount', { n: String(payload.items.length) })}`}
+      title={`${payload.title ?? payload.skillName ?? t('card.dataList')} · ${t('card.itemCount', { n: String(payload.items.length) })}`}
       onClose={onClose}
     >
       <ScrollView style={styles.list} nestedScrollEnabled>
@@ -52,7 +54,14 @@ export function DataListPanel({ payload, onClose }: Props) {
             { borderBottomColor: c.cardBorder },
             selectedIndex === i && [styles.itemSelected, { backgroundColor: c.cardBg, borderLeftColor: accent }],
           ]}>
-            <TouchableOpacity style={styles.itemMain} onPress={() => setSelectedIndex(i)} activeOpacity={0.6}>
+            <TouchableOpacity
+              style={styles.itemMain}
+              onPress={() => {
+                setSelectedIndex(i);
+                if (onSelect) { onSelect(item.title); onClose(); }
+              }}
+              activeOpacity={0.6}
+            >
               {item.icon ? <Image source={{ uri: item.icon }} style={styles.itemIcon} /> : null}
               <Text style={[styles.itemTitle, { color: selectedIndex === i ? accent : c.text }]} numberOfLines={2}>{item.title}</Text>
             </TouchableOpacity>

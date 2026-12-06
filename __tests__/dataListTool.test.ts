@@ -37,6 +37,27 @@ describe('show_data_list tool', () => {
     expect(emitted[0].items[1]).toEqual({ title: '猫粮' });
   });
 
+  test('passes skill-provided title through so panel does not show fallback "数据列表"', async () => {
+    const tool = createShowDataListTool();
+    const payload = {
+      title: '今日好价 · 耳机',
+      scene: 'deals',
+      items: [{ title: 'BOSE 耳机 800元', link: 'https://www.smzdm.com/p/1/' }],
+    };
+    await (tool.call as (args: { payload: unknown }) => Promise<string>)({ payload });
+
+    expect(emitted[0].title).toBe('今日好价 · 耳机');
+  });
+
+  test('omits title when skill does not provide one (panel falls back)', async () => {
+    const tool = createShowDataListTool();
+    await (tool.call as (args: { payload: unknown }) => Promise<string>)({
+      payload: { items: [{ title: 'x' }] },
+    });
+
+    expect(emitted[0].title).toBeUndefined();
+  });
+
   test('invalid JSON does not emit and returns a short confirmation', async () => {
     const tool = createShowDataListTool();
     const result = await (tool.call as (args: { payload: unknown }) => Promise<string>)({ payload: 'not json' });

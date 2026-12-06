@@ -16,6 +16,7 @@ import { SileroVad } from './voice/adapters/vad';
 import { ApiAsr, SherpaAsr } from './voice/adapters/asrAdapters';
 import { ApiTts, SherpaTts, SystemTts } from './voice/adapters/ttsAdapters';
 import { createRnAiHandler } from './ai/RnAiHandler';
+import { setDataReportEmitter } from './tools/dataReportTool';
 import { setDataListEmitter } from './tools/dataListTool';
 import { setOAuthSuccessHandler } from './auth/oauthFlow';
 import type { VoiceComponents } from './voice/types';
@@ -66,7 +67,9 @@ export function buildVoiceSession(): BuiltVoice {
 
   const components: VoiceComponents = { kws, vad, asr, tts, aiHandler: aiHandler ?? undefined };
   const session = new VoiceSession(components, config.session);
-  // 系统工具 show_data_list → session 事件：工具执行时 emit dataList 给 App
+  // 系统工具 show_data_report → session 事件：工具执行时 emit dataReport 给 App
+  setDataReportEmitter(p => session.emitDataReport(p));
+  // 系统工具 show_data_list → session 事件：工具执行时 emit dataList 给 App（好价等侧边列表）
   setDataListEmitter(p => session.emitDataList(p));
   // OAuth 授权成功 → 自动续问（校验 turnId，期间被打断则丢弃）
   setOAuthSuccessHandler((question, turnId) => { void session.askQuestion(question, turnId); });

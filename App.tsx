@@ -12,6 +12,7 @@ import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
 import { warmSkillCache } from './src/core/ai/RnAiHandler';
 import { initOAuthLinkListener } from './src/core/auth/oauthFlow';
 import { restoreMcpOAuthToken } from './src/core/tools/mcpTool';
+import { DataReportPanel } from './src/ui/DataReportPanel';
 import { DataListPanel } from './src/ui/DataListPanel';
 import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
@@ -39,7 +40,7 @@ import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
 import { SettingsSheet } from './src/ui/SettingsSheet';
-import type { VoiceEvent, DataListPayload } from './src/core/voice/types';
+import type { VoiceEvent, DataReportPayload, DataListPayload } from './src/core/voice/types';
 
 /** 事件类型 → 界面阶段（speaking 已合并进 answering，播报进度由 ttsStatus 表达） */
 function phaseFromEvent(type: VoiceEvent['type']): string {
@@ -72,7 +73,11 @@ function App() {
   const bargeInTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [events, setEvents] = useState<VoiceEvent[]>([]);
-  // 侧边数据列表：skill 驱动的系统工具 show_data_list 触发，点 × 才关
+  // 数据报表：skill 驱动的系统工具 show_data_report 触发，渲染在光球下方
+  // 追问列表（followUps）随报表一起显示，有数据才显示
+  const [dataReport, setDataReport] = useState<DataReportPayload | null>(null);
+  const [followUpsDismissed, setFollowUpsDismissed] = useState(false);
+  // 数据列表：skill 驱动的系统工具 show_data_list 触发（好价等侧边列表，title 由 skill 动态传入）
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
@@ -179,6 +184,10 @@ function App() {
       const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
       if (PHASE_EVENTS.includes(e.type)) {
         setPhase(phaseFromEvent(e.type));
+      }
+      if (e.type === 'dataReport') {
+        setDataReport((e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null);
+        setFollowUpsDismissed(false); // 新报表：重置追问关闭态
       }
       if (e.type === 'dataList') {
         setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
@@ -362,6 +371,10 @@ function App() {
       built.current.session.onEvent(e => {
         const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
         if (PHASE_EVENTS.includes(e.type)) setPhase(phaseFromEvent(e.type));
+        if (e.type === 'dataReport') {
+          setDataReport((e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null);
+          setFollowUpsDismissed(false);
+        }
         if (e.type === 'dataList') {
           setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
         }
@@ -530,6 +543,8 @@ function App() {
           answering={phase === 'answering'}
           speakingNow={speaking}
         />
+        {/* 数据报表：光球下方展示（表格/图表/图片），新一轮 asr.final 自动清空 */}
+        {dataReport ? <DataReportPanel payload={dataReport} onClose={() => setDataReport(null)} /> : null}
       </View>
 
       {/* 底部文字：生成/回答中显示 LLM 吐的字；听态/完成态只显示正在说的草稿。
@@ -542,8 +557,16 @@ function App() {
         </Text>
       </View>
 
-      {/* 侧边数据列表：skill 驱动的系统工具触发，点 × 关闭 */}
+      {/* 数据列表：skill 驱动 show_data_list 触发（好价等侧边列表，title 由 skill 动态传入） */}
       {dataList ? <DataListPanel payload={dataList} onClose={() => setDataList(null)} /> : null}
+      {/* 推荐追问：随报表一起下发（followUps），有数据才显示；点条目直接追问；点 × 关闭 */}
+      {dataReport?.followUps?.length && !followUpsDismissed ? (
+        <DataListPanel
+          payload={{ title: dataReport.followUpsTitle ?? t('card.followUps'), items: dataReport.followUps.map(q => ({ title: q })) } as DataListPayload}
+          onClose={() => setFollowUpsDismissed(true)}
+          onSelect={(question: string) => { void built.current?.session.submitQuestion(question); setFollowUpsDismissed(true); }}
+        />
+      ) : null}
 
     </>
   );

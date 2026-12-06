@@ -10,6 +10,7 @@ import type {
   VoiceEventListener,
   VoiceSessionConfig,
   AiContext,
+  DataReportPayload,
   DataListPayload,
 } from '../voice/types';
 import { DEFAULT_SESSION_CONFIG } from '../voice/types';
@@ -220,7 +221,12 @@ export class VoiceSession {
     return () => this.listeners.delete(cb);
   }
 
-  /** 系统工具 show_data_list 触发：向 UI 发侧边数据列表事件 */
+  /** 系统工具 show_data_report 触发：向 UI 发报表展示事件 */
+  emitDataReport(payload: DataReportPayload): void {
+    this.emit('dataReport', undefined, { payload });
+  }
+
+  /** 系统工具 show_data_list 触发：向 UI 发侧边列表展示事件（好价等场景） */
   emitDataList(payload: DataListPayload): void {
     this.emit('dataList', undefined, { payload });
   }
@@ -947,6 +953,15 @@ export class VoiceSession {
       console.error('[OAUTH-D] 授权续问被丢弃（期间被新流程打断）');
       return;
     }
+    await this.submitQuestion(text);
+  }
+
+  /**
+   * 外部文本输入走正流程（追问按钮 / 授权续问共用）：
+   * 打断当前流程 → 显示问题 → LLM→TTS。不校验 turnId（调用方自己决定有效性）。
+   */
+  async submitQuestion(text: string): Promise<void> {
+    if (this.disposed || !text.trim()) return;
     if (this.isMainFlowRunning()) await this.interrupt();
     this.answeringActive = true; // processText 不设；与正常识别成功出栈一致
     this.emit('asrFinal', text);

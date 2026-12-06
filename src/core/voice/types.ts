@@ -31,26 +31,50 @@ export type VoiceEventType =
   | 'ttsEnd' // TTS 播报结束
   | 'answerDone' // 回答流程完成（成功/失败由 ttsStatus 表达）
   | 'bargeIn' // 用户打断
-  | 'dataList' // skill 驱动的系统工具 show_data_list 触发的侧边数据列表
+  | 'dataReport' // skill 驱动的系统工具 show_data_report 触发的报表展示（光球下方，含追问按钮）
+  | 'dataList' // skill 驱动的系统工具 show_data_list 触发的侧边列表（好价等场景）
   | 'error';
 
-/** 侧边数据列表条目 */
+/** 数据列表条目（追问列表等） */
 export interface DataListItem {
   icon?: string;
   title: string;
   link?: string;
 }
-/** 侧边数据列表载荷（metadata.payload） */
+/** 数据列表载荷（DataListPanel 用） */
 export interface DataListPayload {
+  /** 列表标题（skill 驱动，优先于 skillName / 兜底文案） */
+  title?: string;
   scene?: string;
-  /** 触发列表的 skill 名（服务端 skill 正文可传；不传则按 scene 映射显示） */
   skillName?: string;
   items: DataListItem[];
-  style?: {
-    accent?: string;
-    icon?: string;
-    compact?: boolean;
-  };
+  style?: { accent?: string; icon?: string; compact?: boolean };
+}
+
+/** 报表列元数据（name 展示名，value 数据 key） */
+export interface ReportColumn {
+  name: string;
+  value: string;
+}
+/** 报表行数据 */
+export type ReportRow = Record<string, string | number>;
+/** 报表支持的图表类型（pie 不支持，回退明细表） */
+export type DataReportChartType = 'column' | 'bar' | 'line';
+
+/** 报表块：仿 app-product 的 ReportBlock（chart/table/image） */
+export type ReportBlock =
+  | { type: 'chart'; columns: ReportColumn[]; rows: ReportRow[]; chartType?: string; imageUrl?: string }
+  | { type: 'table'; columns: ReportColumn[]; rows: ReportRow[] }
+  | { type: 'image'; url: string; title?: string };
+
+/** 报表载荷（metadata.payload） */
+export interface DataReportPayload {
+  title?: string;
+  blocks: ReportBlock[];
+  /** 推荐追问（有才显示追问列表，点条目直接追问） */
+  followUps?: string[];
+  /** 追问列表标题（skill 可传，默认「你还可以这样问」） */
+  followUpsTitle?: string;
 }
 
 export interface VoiceEvent {

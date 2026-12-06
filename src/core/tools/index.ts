@@ -6,6 +6,7 @@ import { Toolkit } from '@agentscope-ai/agentscope/tool';
 import type { Tool } from '@agentscope-ai/agentscope/tool';
 import { createCurrentLocationTool, createReverseGeocodeTool } from './locationTool';
 import { createCurrentTimeTool } from './timeTool';
+import { createShowDataReportTool } from './dataReportTool';
 import { createShowDataListTool } from './dataListTool';
 import { createReadSkillTool } from './skillTool';
 import { createOAuthLoginTool } from '../auth/oauthFlow';
@@ -26,7 +27,10 @@ export function createLocalToolkit(
     tools.push(createReverseGeocodeTool() as unknown as Tool);    // 经纬度→地名（「我在哪」用）
   }
   if (builtins?.time !== false) tools.push(createCurrentTimeTool() as unknown as Tool);
-  // 系统工具：skill 驱动展示侧边数据列表（始终注册，不受 builtins 开关控制）
+  // 系统工具：skill 驱动展示（始终注册，不受 builtins 开关控制）
+  // - show_data_report：问数报表，光球下方表格/图表
+  // - show_data_list：列表数据（好价等），侧边浮层，条目可打开/复制链接，title 由 skill 动态传入
+  tools.push(createShowDataReportTool() as unknown as Tool);
   tools.push(createShowDataListTool() as unknown as Tool);
   // 系统工具：OAuth 登录（问数等工具需要用户授权时调用）
   tools.push(createOAuthLoginTool(getContext) as unknown as Tool);
