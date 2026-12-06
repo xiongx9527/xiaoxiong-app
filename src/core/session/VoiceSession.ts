@@ -1175,14 +1175,17 @@ export class VoiceSession {
   private feedTtsWatchdog(): void {
     if (this.ttsWatchdog) clearTimeout(this.ttsWatchdog);
     const ttsTimeoutMs = config.ttsTimeoutMs ?? 20000;
-    this.ttsWatchdog = setTimeout(() => {
-      if (this.phase === 'answering') {
-        // 超时只做兜底清理，不再报 tts error：合成慢/网络抖动会导致误报「播报失败」，
-        // 而实际音频稍后仍能播出来，反而造成「失败→已完成」的状态翻转。
+    const arm = () => {
+      this.ttsWatchdog = setTimeout(() => {
+        if (this.phase !== 'answering') return;
+        // 还在播声音、或还有段在途（慢合成）→ 不是卡死，重新喂狗，不要 stop 掐掉播报
+        if (isAudioPlaying() || !isTtsQueueEmpty()) { arm(); return; }
+        // 队列空且没声音但 phase 还卡 answering = 真卡死，兜底清理
         void this.components.tts.stop();
         this.notifySpeechDone(false);
-      }
-    }, ttsTimeoutMs);
+      }, ttsTimeoutMs);
+    };
+    arm();
   }
 
   notifySpeechDone(emitEnd = true): void {

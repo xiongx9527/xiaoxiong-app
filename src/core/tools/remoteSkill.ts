@@ -192,17 +192,17 @@ function bigrams(s: string): Set<string> {
 }
 
 /**
- * 用 description 做意图匹配：要求至少 2 个 bigram 重合，避免闲聊里偶发单词（如"多少""数据"）
- * 就注入整篇 skill 正文、误触发工具调用导致思考超时。只看重合数，不针对具体 skill。
+ * 用 description 做意图匹配：≥1 个 bigram 重合即命中（如"推荐商品"含"推荐"命中好价）。
+ * 闲聊误触发由 systemPrompt 的兜底约束解决（直接回答不调工具），不要在这里把门槛提到 2——
+ * 否则"推荐商品"只重合 1 个，skill 正文不注入，LLM 不知道要调 show_data_list。
  */
 export function matchSkillsByText(text: string, skills: SkillSummary[]): SkillSummary[] {
   const q = bigrams(text);
-  if (q.size < 2) return [];
+  if (!q.size) return [];
   return skills.filter(s => {
     const d = bigrams(s.description);
-    let overlap = 0;
-    for (const g of q) if (d.has(g)) overlap++;
-    return overlap >= 2;
+    for (const g of q) if (d.has(g)) return true;
+    return false;
   });
 }
 
