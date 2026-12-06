@@ -41,6 +41,9 @@
       "apiBaseUrl": "https://25946kt718.goho.co"
     }
   },
+  "history": {
+    "days": 3
+  },
   "session": {
     "wakePromptMs": 15000,
     "wakeExitMs": 20000,

@@ -1,5 +1,5 @@
 /** 共享背景层：背景图片 + 纯色/微光/渐变，首页与设置页共用 */
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useTheme } from './theme';
@@ -10,9 +10,10 @@ export function BackgroundLayer({ noImage = false }: { noImage?: boolean }) {
   const { tokens: c } = useTheme();
   const bgMode = useBgMode();
   const bgImage = noImage ? null : getBgImage();
+  const imageSource = useMemo(() => (bgImage ? { uri: bgImage } : undefined), [bgImage]);
   return (
     <>
-      {bgImage ? <Image source={{ uri: bgImage }} style={styles.bgImageAbs} resizeMode="cover" /> : null}
+      {imageSource ? <Image source={imageSource} style={styles.bgImageAbs} resizeMode="cover" /> : null}
       {bgMode === 'gradient' ? (
         <LinearGradient
           pointerEvents="none"
@@ -28,7 +29,14 @@ export function BackgroundLayer({ noImage = false }: { noImage?: boolean }) {
           styles.glow,
           { backgroundColor: c.bgTop, opacity: bgImage ? glowOpacity() * 0.5 : glowOpacity() },
         ]} />
-      ) : null}
+      ) : (
+        /* 纯色：叠一层淡主题渐变，避免深色底发黑 */
+        <LinearGradient
+          pointerEvents="none"
+          colors={[`rgba(${c.accentRgb},0.14)`, `rgba(${c.accentRgb},0.05)`, 'rgba(0,0,0,0)']}
+          start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.bgFill}
+        />
+      )}
     </>
   );
 }

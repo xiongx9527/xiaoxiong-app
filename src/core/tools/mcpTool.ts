@@ -269,8 +269,10 @@ const TOOLS_CACHE_MS = 5 * 60 * 1000; // 5 分钟，与 skill 缓存一致
 /** 用户 OAuth token 缓存（askdata）：授权后或 App 启动时载入，MCP 请求同步注入 */
 /** OAUTH 诊断（真机 debug 面板显示）：log 只记授权链路事件，tokenState 单独记请求状态，互不刷掉 */
 export const oauthDebug = { log: '', tokenState: '' };
+const OAUTH_T0 = Date.now();
 export function oauthLog(s: string): void {
-  oauthDebug.log = (oauthDebug.log + ' | ' + s).slice(-400);
+  const ts = `[+${((Date.now() - OAUTH_T0) / 1000).toFixed(1)}s]`;
+  oauthDebug.log = (oauthDebug.log + ` ${ts}${s}`).slice(-400);
 }
 
 let oauthTokenCache: string | null = null;
@@ -364,6 +366,7 @@ export function registerToolList(toolkit: Toolkit, cfg: McpConfig, tools: ToolSc
         // （服务端工具只返回 URL，LLM 无法自己打开浏览器）。工具秒回不阻塞 LLM；
         // 用户点「去授权」后在后台完成授权，成功后自动续问本轮问题。
         if (t.name.includes('oauth_authorize_url')) {
+          oauthLog('LLM调用oauth_authorize_url工具');
           const ctx = getMcpToolContext(toolkit);
           return requestOAuthLogin(ctx.question, ctx.turnId);
         }

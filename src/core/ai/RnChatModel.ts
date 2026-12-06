@@ -209,10 +209,37 @@ export class RnChatModel extends ChatModelBase {
       settled = true;
       queue.close();
     };
-    xhr.onerror = () => { if (!settled) { settled = true; queue.close(new Error('LLM 网络错误')); } };
-    xhr.ontimeout = () => { if (!settled) { settled = true; queue.close(new Error('LLM timeout')); } };
+    // 超时/abort 时抢救剩余数据：responseText 里已收到但未解析的部分 + lineBuffer 残留半行
+    const rescue = () => {
+      try { consume(); } catch { /* ignore */ }
+      const tail = lineBuffer.trim();
+      lineBuffer = '';
+      if (tail.startsWith('data:')) {
+        const payload = tail.slice(5).trim();
+        if (payload && payload !== '[DONE]') {
+          try {
+            const d = JSON.parse(payload) as { choices?: Array<{ delta?: { content?: string } }> };
+            const content = d.choices?.[0]?.delta?.content;
+            if (content) {
+              full += content;
+              queue.push({ type: 'chat', id: `rn-rescue-${Date.now()}`, createdAt,
+                content: [{ type: 'text', text: content, id: `blk-${Date.now()}`, created_at: createdAt }], usage: this.lastUsage });
+            }
+          } catch { /* 忽略非法半行 */ }
+        }
+      }
+    };
+    xhr.onerror = () => { if (!settled) { rescue(); settled = true; queue.close(new Error('LLM 网络错误')); } };
+    xhr.ontimeout = () => { if (!settled) { rescue(); settled = true; queue.close(new Error('LLM timeout')); } };
     if (signal) {
-      const onAbort = () => { if (!settled) { settled = true; xhr.abort(); queue.close(new Error('Aborted')); } };
+      const onAbort = () => {
+        if (!settled) {
+          rescue(); // 先抢救 xhr 里已有的数据，再 abort
+          settled = true;
+          try { xhr.abort(); } catch { /* ignore */ }
+          queue.close(new Error('Aborted'));
+        }
+      };
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }

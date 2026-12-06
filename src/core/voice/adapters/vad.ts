@@ -4,7 +4,7 @@
  */
 
 import type { IVad } from '../types';
-import { vadThresholdMargin, getVadThresholdParams } from '../../vadConfig';
+import { getVadThresholdParams } from '../../vadConfig';
 
 let vadStats = { maxRms: 0, voiced: 0, chunks: 0, submitted: 0 };
 export function getVadStats(): typeof vadStats { return { ...vadStats }; }
@@ -96,12 +96,10 @@ export class SileroVad implements IVad {
     // 自适应噪声基线：慢速跟踪（能升能降），只用低能量帧更新，避免被语音抬高
     if (this.noiseFloor === 0) this.noiseFloor = rms;
     else if (rms < this.noiseFloor * 1.5) this.noiseFloor = this.noiseFloor * 0.98 + rms * 0.02;
-    const margin = vadThresholdMargin(); // 灵敏度决定的余量
     // 插话模式阈值 ×1.6：播报期间系统 AEC 已消除大部分回声，残留用更高阈值过滤
     const bargeFactor = this.bargeInMode ? 1.6 : 1;
-    // 底噪倍数与下限可配（设置页 VAD 组），默认 2.8 / 50：
-    // 倍数越高越能挡远处人声，下限越低越容易识别轻声，按环境调。
-    const { noiseFactor, floor } = getVadThresholdParams();
+    // 灵敏度档位一次决定 margin/底噪倍数/下限（设置页只用一个"灵敏度"设置）
+    const { margin, noiseFactor, floor } = getVadThresholdParams();
     const startThreshold = Math.max(this.noiseFloor * noiseFactor + margin, margin + floor) * bargeFactor; // 语音开始：高阈值
     const endThreshold = Math.max(this.noiseFloor * 1.4 + margin * 0.5, margin * 0.5 + 20) * bargeFactor; // 语音结束：低阈值（滞回）
     // 滞回判定：未说话时用高阈值确认开始，说话中用低阈值确认结束，避免噪音抖动
@@ -117,6 +115,15 @@ export class SileroVad implements IVad {
 
     const chunkMs = (pcm.length / 16000) * 1000; // 本块时长
     if (isVoiced) {
+      // 停顿切断后又开口：立即接回暂存段并取消定稿 timer，不等 3 帧确认。
+      // 否则 mergeTimer（600ms 切后仅剩 400ms）先 finalize，把"各班各科"这类后半句截掉。
+      if (this.pendingSegment.length && this.mergeTimer) {
+        clearTimeout(this.mergeTimer);
+        this.mergeTimer = null;
+        this.buffer = [...this.pendingSegment, ...this.buffer];
+        this.pendingSegment = [];
+        this.silenceMs = 0;
+      }
       // 只有确认说话（voiced）才清零静音计时。未确认的单帧噪音（isVoiced=true 但 voiced=false）
       // 必须继续累加 silenceMs，否则静音计时冻结、submitSegment 永不触发 → buffer 无限积压
       // （真机实测 buf 攒到 32708 帧、识别困难）。

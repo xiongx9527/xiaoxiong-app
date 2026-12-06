@@ -16,12 +16,12 @@ ARCHIVE="${IOS_ARCHIVE_PATH:-$ROOT/build/ios/$SCHEME.xcarchive}"
 EXPORT_DIR="${IOS_EXPORT_DIR:-$ROOT/build/ios/export}"
 IPA="$EXPORT_DIR/${IPA_NAME:-$SCHEME}.ipa"
 EXTRA_XCODEBUILD_FLAGS="${XCODEBUILD_FLAGS:-}"
-APP_ENV="${APP_ENV:-pro}"
+APP_ENV="${APP_ENV:-dev}"
 if [[ -z "${EXPORT_METHOD:-}" ]]; then
   EXPORT_METHOD="$(APP_ENV="$APP_ENV" python3 -c '
 import json, os
 c = json.load(open("app.config.json"))
-env = os.environ.get("APP_ENV", "pro")
+env = os.environ.get("APP_ENV", "dev")
 print(c.get("environments", {}).get(env, {}).get("exportMethod", "development"))
 ')"
 fi

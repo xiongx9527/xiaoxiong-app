@@ -23,6 +23,8 @@ export async function withRetry<T>(
       return await fn();
     } catch (e) {
       last = e as Error;
+      // AbortError 是上层主动取消（打断/超时），重试会重新发 LLM 请求→回复两遍、历史存两份
+      if (last?.name === 'AbortError') throw last;
       opts.onAttempt?.(attempt + 1, last);
       if (attempt < retries) {
         await new Promise<void>(r => setTimeout(() => r(), Math.min(max, base * Math.pow(2, attempt))));

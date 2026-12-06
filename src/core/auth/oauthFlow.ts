@@ -95,9 +95,12 @@ export function initOAuthLinkListener(): () => void {
  * 工具调用同步返回提示文本，不阻塞 LLM（避免 12s 超时）；授权成功后经 oauthSuccessHandler 自动续问。
  */
 export function requestOAuthLogin(question: string, turnId: number): string {
-  oauthLog(`req q=${question.slice(0,8)} turn=${turnId} shown=${oauthDialogShown}`);
+  oauthLog(`弹框请求 q=${question.slice(0,8)} turn=${turnId} shown=${oauthDialogShown} inflight=${!!oauthInFlight}`);
   // 弹框当次就上锁：LLM 重试/重复调用时只返回提示，不再弹第二个框
-  if (oauthDialogShown || oauthInFlight) return t('oauth.inProgress');
+  if (oauthDialogShown || oauthInFlight) {
+    oauthLog('被锁拦住，不弹框');
+    return t('oauth.inProgress');
+  }
   oauthDialogShown = true;
   Alert.alert(
     t('oauth.confirmTitle'),

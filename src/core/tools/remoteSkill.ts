@@ -191,14 +191,18 @@ function bigrams(s: string): Set<string> {
   return set;
 }
 
-/** 用 description 做意图匹配：用户问题与哪个 skill 的场景描述有重合 bigram 就加载谁 */
+/**
+ * 用 description 做意图匹配：要求至少 2 个 bigram 重合，避免闲聊里偶发单词（如"多少""数据"）
+ * 就注入整篇 skill 正文、误触发工具调用导致思考超时。只看重合数，不针对具体 skill。
+ */
 export function matchSkillsByText(text: string, skills: SkillSummary[]): SkillSummary[] {
   const q = bigrams(text);
-  if (!q.size) return [];
+  if (q.size < 2) return [];
   return skills.filter(s => {
     const d = bigrams(s.description);
-    for (const g of q) if (d.has(g)) return true;
-    return false;
+    let overlap = 0;
+    for (const g of q) if (d.has(g)) overlap++;
+    return overlap >= 2;
   });
 }
 

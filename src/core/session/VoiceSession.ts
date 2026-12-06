@@ -28,6 +28,7 @@ import { StreamingAsr } from '../voice/adapters/streamingAsr';
 import { setTtsPlaybackCallbacks, isTtsQueueEmpty } from '../voice/adapters/ttsAdapters';
 import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
 import { stopPlaybackEcho } from '../audio/aec3';
+import { sqlite } from '../storage/sqliteBridge';
 
 /** 提示播放方式：auto=有 MP3 用 MP3 否则 TTS；mp3=强制本地 MP3；tts=强制 TTS 合成 */
 export type PromptMode = 'auto' | 'mp3' | 'tts';
@@ -107,6 +108,8 @@ export class VoiceSession {
   private stopLlmSlow(): void {
     this.llmSlowCancel?.();
     this.llmSlowCancel = null;
+    // 注意：不能调 stopAudioFile()——TTS 播放和提示音共用 currentSound，会把正在播的 TTS 掐掉，
+    // 导致播报中断且 notifySpeechDone 不触发、光球卡在 answering。只清 timer 即可。
   }
 
   /** 停止所有慢提示（打断/报错/播报结束时） */
@@ -164,6 +167,10 @@ export class VoiceSession {
   }
   private offAudioInterrupt: (() => void) | null = null;
   private _sentenceFromHandler = false;
+  /** LLM 逐句吐字累积（用于超时时把已回复内容合并存一条历史） */
+  private pendingAssistantText = '';
+  /** 本轮报表/列表 payload（工具在 LLM 生成中 emit，随 assistant 回复一起落库） */
+  private pendingMediaPayload: string | null = null;
   private ttsWatchdog: ReturnType<typeof setTimeout> | null = null;
   /** 空闲退下状态机（独立监听「还在吗/退下」两段静音，统一 arm/cancel） */
   private readonly idleMonitor: IdleExitMonitor;
@@ -232,6 +239,11 @@ export class VoiceSession {
   }
 
   private emit(type: VoiceEvent['type'], text?: string, metadata?: Record<string, unknown>): void {
+    // 记录本轮 payload：dataReport/dataList 在 LLM 生成中 emit，早于 assistant 回复落库
+    if (type === 'dataReport' || type === 'dataList') {
+      const p = (metadata as { payload?: unknown } | undefined)?.payload;
+      if (p) this.pendingMediaPayload = JSON.stringify({ type: type === 'dataReport' ? 'report' : 'list', payload: p });
+    }
     const event: VoiceEvent = {
       type, sessionId: this.id, timestamp: Date.now(), text, metadata,
     };
@@ -973,9 +985,13 @@ export class VoiceSession {
     const { aiHandler, llm } = this.components;
     const retries = config.retryTimes ?? 2;
     const gen = ++this.generation; // 本轮标识；超时/失败后旧回调失效
+    this.pendingAssistantText = '';
     this.setPhase('thinking');
 
-    if (!skipHistoryPush) this.history.push({ role: 'user', content: text });
+    if (!skipHistoryPush) {
+      this.history.push({ role: 'user', content: text });
+      void sqlite.appendMessage(this.id, 'user', text); // 历史对话持久化（失败不影响对话）
+    }
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
 
@@ -1015,18 +1031,19 @@ export class VoiceSession {
       // ── LLM：超时(默认12s) + 重试 + 失败安抚（语音） ──
       // 不能等底层 30s 默认超时：超过阈值即判失败安抚，不让用户干等
       let reply: string;
+      const llmPromise = withRetry(
+        () => aiHandler
+          ? this.runAiHandler(text, onToken, signal, gen)
+          : llm!.generate(text, onToken, signal),
+        {
+          retries,
+          onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
+        },
+      );
       try {
         const timeoutMs = getLlmConfig().llmTimeoutMs;
         reply = await Promise.race([
-          withRetry(
-            () => aiHandler
-              ? this.runAiHandler(text, onToken, signal, gen)
-              : llm!.generate(text, onToken, signal),
-            {
-              retries,
-              onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
-            },
-          ),
+          llmPromise,
           new Promise<string>((_, rej) => setTimeout(() => {
             const e = new Error('LLM timeout');
             e.name = 'TimeoutError';
@@ -1042,8 +1059,22 @@ export class VoiceSession {
         }
         // LLM 超时/失败/返回空统一提示：同一句安抚文案（语音 + 界面红字）
         this.emit('error', undefined, { error: new Error(t('soothe.llm')), phase: 'llm' });
-        // 出错语音提示可关（默认开）：UI 红字错误始终显示，这里只控 TTS 播报
+        // 出错语音提示可关（默认开）：UI 红字错误始终显示，这里只控 TTS 播报。
+        // 先播提示，不等数据抢救，让用户第一时间知道超时。
         if (getLlmConfig().errorPromptEnabled) this.playPrompt('soothe.llm', undefined, 'llm.failed');
+        // 等底层把 abort 前抢救到的剩余数据吐完（queue 异步消费），再读完整文本存历史。
+        // 最多等 1.5s，避免底层卡住时拖延。
+        await Promise.race([
+          llmPromise.catch(() => ''),
+          new Promise<void>(r => setTimeout(r, 1500)),
+        ]);
+        // 记录超时到历史：完整数据合并存一条，标记超时（payload 若有也一起存，可查看数据详情）
+        const partial = this.pendingAssistantText.trim();
+        await sqlite.appendMessage(
+          this.id, 'assistant', partial || t('history.timeout'),
+          JSON.stringify({ type: 'timeout', partial: !!partial, media: this.pendingMediaPayload ? JSON.parse(this.pendingMediaPayload) : null }),
+        );
+        this.pendingMediaPayload = null;
         this.endRoundOnError();
         return;
       }
@@ -1058,6 +1089,10 @@ export class VoiceSession {
       this.currentReply = reply; // 记住本轮播报文本，用于过滤播报声被识别成插话
       this.emit('llmDone', reply);
       this.history.push({ role: 'assistant', content: reply });
+      // 合并存一条：优先用逐句累积的完整文本（避免被 emit 截断的 reply 缺字），连同本轮 payload
+      const finalText = this.pendingAssistantText.trim() || reply;
+      await sqlite.appendMessage(this.id, 'assistant', finalText, this.pendingMediaPayload ?? undefined);
+      this.pendingMediaPayload = null;
 
       // ── TTS 播报：保持 playAndRecord（麦克风始终开，KWS 可检测「你好小熊」打断）──
       // 播报声不被识别由 TTS 回调的 ducking 门控保证，不依赖 AEC。
@@ -1117,6 +1152,7 @@ export class VoiceSession {
       // 网关按句回调：立即送原生 TTS 播放（边生成边合成，不等网关攒完整句）
       onSentence: (sentence: string) => {
         this._sentenceFromHandler = true;
+        this.pendingAssistantText += sentence; // 累积，结束时合并存一条（不逐句存）
         this.speak(sentence);
       },
     };

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 统一发布入口
-# 用法：bash scripts/deploy.sh [ios|android|all] [device|appstore|market|github]
+# 用法：bash scripts/deploy.sh [ios|android|all] [device|appstore|market|github] [dev|test|pro]
+# 第三个参数（或 DEPLOY_ENV）选环境，默认 pro；appstore/market 只允许 pro
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -8,18 +9,23 @@ cd "$ROOT"
 
 PLATFORM="${DEPLOY_PLATFORM:-${1:-all}}"
 TARGET="${DEPLOY_TARGET:-${2:-device}}"
+ENV="${DEPLOY_ENV:-${3:-dev}}"
 SKIP_BUILD="${DEPLOY_SKIP_BUILD:-0}"
-
-# deploy 只发布正式版：强制 pro 环境 + Release 构建，忽略外部的 dev/test/Debug 设置
-export APP_ENV=pro
-export IOS_CONFIGURATION=Release
-export IOS_SDK=iphoneos
-export ANDROID_TASK=assembleRelease
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 case "$PLATFORM" in ios|android|all) ;; *) die "平台必须是 ios|android|all" ;; esac
 case "$TARGET" in device|appstore|market|github) ;; *) die "目标必须是 device|appstore|market|github" ;; esac
+case "$ENV" in dev|test|pro) ;; *) die "环境必须是 dev|test|pro" ;; esac
+if [[ "$TARGET" == "appstore" || "$TARGET" == "market" ]] && [[ "$ENV" != "pro" ]]; then
+  die "appstore / market 目标只支持 pro 环境"
+fi
+
+# 按环境发布：Release 构建；环境由第三个参数决定
+export APP_ENV="$ENV"
+export IOS_CONFIGURATION=Release
+export IOS_SDK=iphoneos
+export ANDROID_TASK=assembleRelease
 
 IPA="$ROOT/build/ios/export/xiaoxiongApp.ipa"
 APK="$ROOT/build/android/app-release.apk"
@@ -98,9 +104,14 @@ deploy_market() {
 }
 
 deploy_github() {
-  : "${GITHUB_TAG:?发布到 GitHub 需要 GITHUB_TAG（例如 v1.0.0）}"
   command -v gh >/dev/null 2>&1 || die "需要安装 GitHub CLI（gh）并先 gh auth login"
   build_for "$PLATFORM"
+
+  # tag 按环境区分：pro=v1.0.0（正式），dev=v1.0.0-dev / test=v1.0.0-test（预发布）
+  local version
+  version="$(python3 -c 'import json; print(json.load(open("app.config.json"))["version"])')"
+  local tag="${GITHUB_TAG:-v${version}}"
+  [[ "$ENV" != "pro" ]] && tag="${tag}-${ENV}"
 
   local assets=()
   [[ -f "$IPA" ]] && assets+=("$IPA")
@@ -108,14 +119,16 @@ deploy_github() {
   [[ -f "$AAB" ]] && assets+=("$AAB")
   [[ ${#assets[@]} -gt 0 ]] || die "没有可发布的构建产物"
 
-  if gh release view "$GITHUB_TAG" >/dev/null 2>&1; then
-    echo "==> 上传资源到已有 Release $GITHUB_TAG"
-    gh release upload "$GITHUB_TAG" "${assets[@]}" --clobber
+  if gh release view "$tag" >/dev/null 2>&1; then
+    echo "==> 上传资源到已有 Release ${tag}（环境=${ENV}）"
+    gh release upload "$tag" "${assets[@]}" --clobber
   else
-    echo "==> 创建 Release $GITHUB_TAG"
-    gh release create "$GITHUB_TAG" "${assets[@]}" \
-      --title "${GITHUB_RELEASE_TITLE:-$GITHUB_TAG}" \
-      --generate-notes
+    echo "==> 创建 Release ${tag}（环境=${ENV}）"
+    local extra=()
+    [[ "$ENV" != "pro" ]] && extra+=(--prerelease)
+    gh release create "$tag" "${assets[@]}" \
+      --title "${GITHUB_RELEASE_TITLE:-$tag ($ENV)}" \
+      --generate-notes ${extra[@]+"${extra[@]}"}
   fi
 }
 
@@ -127,4 +140,4 @@ case "$TARGET" in
 esac
 
 echo ""
-echo "发布完成：平台=$PLATFORM 目标=$TARGET"
+echo "发布完成：平台=$PLATFORM 目标=$TARGET 环境=$ENV"

@@ -79,7 +79,7 @@ android {
 
     namespace "com.xiaoxiongapp"
     defaultConfig {
-        applicationId "com.xiongxiao.xiaoxiongapp"
+        applicationId "com.xiongxiao.xiaoxiongapp.dev"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

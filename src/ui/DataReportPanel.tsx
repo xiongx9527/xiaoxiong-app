@@ -6,7 +6,6 @@
  */
 import React, { useRef, useState } from 'react';
 import { Image, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
-import { BarChart } from 'react-native-chart-kit';
 import Svg, { Circle, G, Line, Polyline, Text as SvgText } from 'react-native-svg';
 import type { DataReportPayload, ReportBlock, DataReportChartType } from '../core/voice/types';
 import {
@@ -19,6 +18,13 @@ import { useTheme } from './theme';
 interface Props {
   payload: DataReportPayload;
   onClose: () => void;
+  /** 点追问条目直接把问题送回 LLM（不传则不显示追问区） */
+  onSelectQuestion?: (question: string) => void;
+  /** 弹框内嵌时禁用收缩，避免误触只剩标题栏 */
+  noCollapse?: boolean;
+  /** 收缩态：显示小球（左侧，主题色）；由父组件控制 */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 const CHART_COLORS = ['4f8cff', '9be8cd', 'ffb454', 'ff6b9d'];
@@ -28,6 +34,11 @@ function hexToRgba(hex: string, opacity: number): string {
   const h = hex.replace('#', '');
   const r = parseInt(h.slice(0, 2), 16), g = parseInt(h.slice(2, 4), 16), b = parseInt(h.slice(4, 6), 16);
   return `rgba(${r},${g},${b},${opacity})`;
+}
+
+/** 主题 accentRgb 是裸 "r,g,b" 串（如 108,140,255），SVG stroke 需要 rgba() 才合法 */
+function accentStroke(rgb: string, opacity = 1): string {
+  return `rgba(${rgb},${opacity})`;
 }
 
 function toNumber(v: string | number | undefined): number {
@@ -75,8 +86,7 @@ function HorizontalBarView({
   const { tokens: c } = useTheme();
   const scale = niceScale(rawMaxOf(rows, axes.yKeys));
   const labelW = Math.min(90, width * 0.28);
-  const valueW = 42;
-  const trackW = Math.max(60, width - labelW - valueW - 12);
+  const trackW = Math.max(60, width - labelW - 12);
   const rowH = Math.max(22, Math.min(38, (height - 24) / Math.max(1, rows.length)));
   const barH = axes.yKeys.length > 1 ? 8 : Math.min(16, rowH - 8);
   const ticks: number[] = [];
@@ -91,28 +101,106 @@ function HorizontalBarView({
           </Text>
           <View style={{ width: trackW, marginHorizontal: 6 }}>
             {axes.yKeys.map((key, si) => {
-              const pct = Math.max(2, Math.min(100, (toNumber(r[key]) / scale.max) * 100));
-              const hex = si === 0 ? accentRgb : CHART_COLORS[si % CHART_COLORS.length];
+              const pct = Math.max(2, Math.min(88, (toNumber(r[key]) / scale.max) * 100)); // 上限 88%，留尾部空间放数值
+              // 第一条用主题色（accentRgb 是裸 "r,g,b"，要用 accentStroke），其余用 CHART_COLORS hex
+              const barColor = si === 0
+                ? accentStroke(accentRgb, 1)
+                : hexToRgba(CHART_COLORS[si % CHART_COLORS.length], 0.85);
               return (
-                <View
-                  key={key}
-                  style={{
-                    width: `${pct}%`, height: barH, borderRadius: 3,
-                    backgroundColor: hexToRgba(hex, si === 0 ? 1 : 0.85), marginVertical: 1,
-                  }}
-                />
+                <View key={key} style={{ height: barH + 2, marginVertical: 1, justifyContent: 'center' }}>
+                  {/* 条形 */}
+                  <View style={{ width: `${pct}%`, height: barH, borderRadius: 3, backgroundColor: barColor }} />
+                  {/* 数值贴在条形尾部，跟着条形走 */}
+                  <Text
+                    style={{ position: 'absolute', left: `${pct}%`, color: c.text, fontSize: 11, marginLeft: 4 }}
+                    numberOfLines={1}
+                  >
+                    {formatValue(r[key])}
+                  </Text>
+                </View>
               );
             })}
           </View>
-          <Text style={{ width: valueW, color: c.text, fontSize: 12, textAlign: 'right' }}>
-            {formatValue(r[axes.yKeys[0]])}
-          </Text>
         </View>
       ))}
       {/* 数量轴：0 → max */}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginLeft: labelW + 6, width: trackW, marginTop: 2 }}>
         {[...ticks].reverse().map((tick, i) => (
           <Text key={i} style={{ color: c.textDim, fontSize: 11 }}>{tick}</Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/**
+ * 竖向柱状图（自绘，仿 app-product）：左侧 y 轴刻度 + 每组柱子 + 柱顶数值 + x 分类标签。
+ * 自绘而非 chart-kit BarChart——后者在深色主题下画出黑底，且与条形/折线风格不一致。
+ */
+function VerticalColumnView({
+  axes, rows, width, height, accentRgb,
+}: {
+  axes: { xKey: string; yKeys: string[] };
+  rows: ChartRow[];
+  width: number;
+  height: number;
+  accentRgb: string;
+}) {
+  const { tokens: c } = useTheme();
+  const scale = niceScale(rawMaxOf(rows, axes.yKeys));
+  const labelW = 34;
+  const plotW = Math.max(20, width - labelW);
+  const plotTop = 10; // 顶部留白：最高 y 刻度（y=0）文字 top:-6 不会跑出容器被裁
+  const plotH = Math.max(20, height - 26 - plotTop); // 底部留 x 标签
+  const ticks: number[] = [];
+  for (let v = scale.max; v >= 0; v -= scale.step) ticks.push(v);
+  const groupW = plotW / Math.max(1, rows.length);
+  const barW = Math.min(22, (groupW - 8) / Math.max(1, axes.yKeys.length));
+
+  return (
+    <View style={{ width, height }}>
+      {/* y 轴刻度 + 横向网格线 */}
+      {ticks.map((tick, i) => {
+        const y = (plotH * i) / Math.max(1, ticks.length - 1);
+        return (
+          <View key={i} style={{ position: 'absolute', top: plotTop + y, left: 0, right: 0, height: 1 }}>
+            <View style={{ position: 'absolute', left: 0, width: labelW - 4, top: -6 }}>
+              <Text style={{ color: '#ffffff', fontSize: 11, textAlign: 'right' }}>{tick}</Text>
+            </View>
+            <View style={{ position: 'absolute', left: labelW, right: 0, height: 1, backgroundColor: c.cardBorder }} />
+          </View>
+        );
+      })}
+      {/* 柱子 */}
+      <View style={{ position: 'absolute', left: labelW, top: plotTop, width: plotW, height: plotH, flexDirection: 'row' }}>
+        {rows.map((r, ri) => (
+          <View key={ri} style={{ flex: 1, alignItems: 'center', justifyContent: 'flex-end', height: plotH }}>
+            <View style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 2 }}>
+              {axes.yKeys.map((key, si) => {
+                const pct = Math.max(1, Math.min(92, (toNumber(r[key]) / scale.max) * 100)); // 上限 92%，给柱顶数值留显示空间
+                const stroke = si === 0 ? accentStroke(accentRgb) : hexToRgba(CHART_COLORS[si % CHART_COLORS.length], 1);
+                return (
+                  <View key={key} style={{ width: barW, alignItems: 'center' }}>
+                    {/* 数值在柱子上方（还原原样式） */}
+                    <Text style={{ color: c.text, fontSize: 11, marginBottom: 2 }} numberOfLines={1}>
+                      {formatValue(r[key])}
+                    </Text>
+                    <View style={{ width: barW, height: (plotH * pct) / 100, backgroundColor: stroke, borderTopLeftRadius: 3, borderTopRightRadius: 3 }} />
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        ))}
+      </View>
+      {/* x 分类标签 */}
+      <View style={{ position: 'absolute', left: labelW, right: 0, bottom: 0, flexDirection: 'row' }}>
+        {rows.map((r, ri) => (
+          <View key={ri} style={{ flex: 1, alignItems: 'center' }}>
+            <Text style={{ color: '#ffffff', fontSize: 11 }} numberOfLines={1}>
+              {String(r[axes.xKey] ?? '')}
+            </Text>
+          </View>
         ))}
       </View>
     </View>
@@ -156,14 +244,22 @@ function LineChartSvg({
         );
       })}
       {axes.yKeys.map((key, si) => {
-        const hex = si === 0 ? accentRgb : CHART_COLORS[si % CHART_COLORS.length];
+        // 第一条用主题色（accentRgb 是裸 "r,g,b"），其余用 CHART_COLORS（hex）——SVG stroke 都要 rgba()
+        const stroke = si === 0 ? accentStroke(accentRgb) : hexToRgba(CHART_COLORS[si % CHART_COLORS.length], 1);
         const points = rows.map((r, i) => `${xAt(i)},${yAt(toNumber(r[key]))}`).join(' ');
         return (
           <G key={key}>
-            <Polyline points={points} fill="none" stroke={hex} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
-            {rows.map((r, i) => (
-              <Circle key={i} cx={xAt(i)} cy={yAt(toNumber(r[key]))} r={4.5} fill="#ffffff" stroke={hex} strokeWidth={2.5} />
-            ))}
+            <Polyline points={points} fill="none" stroke={stroke} strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" />
+            {rows.map((r, i) => {
+              const val = toNumber(r[key]);
+              return (
+                <G key={i}>
+                  <Circle cx={xAt(i)} cy={yAt(val)} r={4.5} fill="#ffffff" stroke={stroke} strokeWidth={2.5} />
+                  {/* 数据点上方显示数值，跟着点走 */}
+                  <SvgText x={xAt(i)} y={yAt(val) - 9} fill={c.text} fontSize={11} textAnchor="middle">{formatValue(r[key])}</SvgText>
+                </G>
+              );
+            })}
           </G>
         );
       })}
@@ -179,7 +275,7 @@ function LineChartSvg({
   );
 }
 
-/** 单个图表块：column 竖向柱(chart-kit) / bar 横向条(自绘) / line 折线(SVG 自绘) */
+/** 单个图表块：三种全部自绘——column 竖向柱 / bar 横向条 / line 折线，背景统一透明 */
 function ChartBlockView({
   block, chartType, width, height, accentRgb,
 }: {
@@ -193,53 +289,32 @@ function ChartBlockView({
   const axes = inferAxes(block.columns, block.rows);
   if (!axes) return <Text style={[styles.noChart, { color: c.textDim }]}>{t('card.reportNoChart')}</Text>;
   const rows = block.rows as ChartRow[];
+  // 图例：多 Y 系列时显示每个指标的名称+颜色（如 平均分/最高分/最低分），否则不知哪个色对应哪个指标
+  const legend = axes.yKeys.length > 1 ? (
+    <View style={styles.legend}>
+      {axes.yKeys.map((key, i) => {
+        const name = block.columns.find(col => col.value === key)?.name ?? key;
+        const color = i === 0 ? `rgba(${accentRgb},1)` : hexToRgba(CHART_COLORS[i % CHART_COLORS.length], 1);
+        return (
+          <View key={key} style={styles.legendItem}>
+            <View style={[styles.legendDot, { backgroundColor: color }]} />
+            <Text style={[styles.legendText, { color: c.text }]} numberOfLines={1}>{name}</Text>
+          </View>
+        );
+      })}
+    </View>
+  ) : null;
+  const chart = chartType === 'bar'
+    ? <HorizontalBarView axes={axes} rows={rows} width={width} height={height} accentRgb={accentRgb} />
+    : chartType === 'line'
+      ? <LineChartSvg axes={axes} rows={rows} width={width} height={height} accentRgb={accentRgb} />
+      : <VerticalColumnView axes={axes} rows={rows} width={width} height={height} accentRgb={accentRgb} />;
 
-  if (chartType === 'bar') {
-    return <HorizontalBarView axes={axes} rows={rows} width={width} height={height} accentRgb={accentRgb} />;
-  }
-  if (chartType === 'line') {
-    return <LineChartSvg axes={axes} rows={rows} width={width} height={height} accentRgb={accentRgb} />;
-  }
-
-  // column：chart-kit 竖向柱
-  const labels = rows.map(r => String(r[axes.xKey] ?? ''));
-  const series = axes.yKeys.map((key, i) => {
-    const hex = i === 0 ? accentRgb : CHART_COLORS[i % CHART_COLORS.length];
-    return {
-      data: rows.map(r => toNumber(r[key])),
-      color: (opacity = 1) => hexToRgba(hex, opacity),
-      strokeWidth: 2,
-    };
-  });
-  const chartConfig = {
-    backgroundColor: c.bg,
-    backgroundGradientFrom: c.bg,
-    backgroundGradientTo: c.bg,
-    decimalPlaces: 0,
-    color: (opacity = 1) => `rgba(${accentRgb},${opacity})`,
-    labelColor: (_opacity = 1) => '#ffffff',
-    propsForLabels: { fontSize: 14, fill: '#ffffff', fontWeight: '600' },
-    propsForHorizontalLabels: { fontSize: 14, fill: '#ffffff', fontWeight: '600' },
-    propsForVerticalLabels: { fontSize: 14, fill: '#ffffff', fontWeight: '600' },
-    propsForBackgroundLines: { stroke: c.cardBorder },
-    fillShadowGradient: `rgba(${accentRgb},0.25)`,
-    fillShadowGradientOpacity: 1,
-  };
   return (
-    <BarChart
-      data={{ labels, datasets: series }}
-      width={width}
-      height={height}
-      chartConfig={chartConfig}
-      fromZero
-      withInnerLines
-      withHorizontalLabels
-      withVerticalLabels
-      yAxisLabel=""
-      yAxisSuffix=""
-      segments={4}
-      showValuesOnTopOfBars
-    />
+    <View>
+      {chart}
+      {legend}
+    </View>
   );
 }
 
@@ -304,7 +379,7 @@ function TableBlockView({ block, width }: { block: Extract<ReportBlock, { type: 
   );
 }
 
-export function DataReportPanel({ payload, onClose }: Props) {
+export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse, collapsed, onToggleCollapse }: Props) {
   const { tokens: c } = useTheme();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   // 宽度占满屏宽（左右各留 12px），图表/表格都用满
@@ -329,6 +404,18 @@ export function DataReportPanel({ payload, onClose }: Props) {
   const typeBtnRef = useRef<any>(null);
   const chartTypeLabel = (tp: DataReportChartType) => tp === 'column'
     ? t('card.chartColumn') : tp === 'bar' ? t('card.chartBar') : t('card.chartLine');
+  // 收缩态：左侧小球（主题色 + 图表图标）。必须在所有 hooks 之后 return，否则 hooks 数量变化会崩
+  if (collapsed) {
+    return (
+      <TouchableOpacity
+        onPress={onToggleCollapse}
+        style={[styles.bubble, { backgroundColor: c.cardBg, borderColor: c.accent, right: 12 }]}
+        accessibilityLabel={t('card.dataReport')}
+      >
+        <Text style={{ color: c.accent, fontSize: 18 }}>▥</Text>
+      </TouchableOpacity>
+    );
+  }
 
   const renderBlocks = (w: number, h: number) => (
     <ScrollView nestedScrollEnabled style={styles.blocks}>
@@ -350,6 +437,25 @@ export function DataReportPanel({ payload, onClose }: Props) {
         }
         return null;
       })}
+      {/* 推荐追问：直接嵌在报表里，点条目把问题送回 LLM（有 followUps 且提供回调才显示） */}
+      {payload.followUps?.length && onSelectQuestion ? (
+        <View style={[styles.followUps, { borderTopColor: c.cardBorder }]}>
+          <Text style={[styles.followUpsTitle, { color: c.accent }]}>
+            {payload.followUpsTitle ?? t('card.followUps')}
+          </Text>
+          <View style={styles.followUpsChips}>
+            {payload.followUps.map((q, i) => (
+              <TouchableOpacity
+                key={i}
+                onPress={() => onSelectQuestion(q)}
+                style={[styles.followUpChip, { borderColor: c.cardBorder }]}
+              >
+                <Text style={[styles.followUpChipText, { color: c.text }]}>{q}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      ) : null}
     </ScrollView>
   );
 
@@ -357,11 +463,17 @@ export function DataReportPanel({ payload, onClose }: Props) {
     <>
       <View style={[styles.panel, { width: panelWidth, maxHeight: expanded ? Math.floor(winHeight * 0.36) : undefined, backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
         <View style={styles.toolbar}>
-          {/* 点标题栏收缩/展开（同旧 SidePanel） */}
-          <TouchableOpacity style={styles.headToggle} onPress={() => setExpanded(v => !v)} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
-            <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
-            <Text style={[styles.toggleArrow, { color: c.textDim }]}>{expanded ? '▴' : '▾'}</Text>
-          </TouchableOpacity>
+          {/* 点标题栏收缩/展开（noCollapse 时禁用，始终展开） */}
+          {noCollapse ? (
+            <View style={styles.headToggle}>
+              <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
+            </View>
+          ) : (
+            <TouchableOpacity style={styles.headToggle} onPress={() => setExpanded(v => !v)} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
+              <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
+              <Text style={[styles.toggleArrow, { color: c.textDim }]}>{expanded ? '▴' : '▾'}</Text>
+            </TouchableOpacity>
+          )}
           {expanded ? (
             <View style={styles.toolbarActions}>
               {/* 图表类型按钮 = 图表视图本身：点开下拉选类型，也切回图表 tab */}
@@ -390,6 +502,12 @@ export function DataReportPanel({ payload, onClose }: Props) {
               </TouchableOpacity>
             </View>
           ) : null}
+          {/* 收缩成小球按钮 */}
+          {onToggleCollapse ? (
+            <TouchableOpacity onPress={onToggleCollapse} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.collapseBtn}>
+              <Text style={[styles.toolText, { color: c.accent }]}>▾</Text>
+            </TouchableOpacity>
+          ) : null}
           {/* 关闭按钮：红色圆形，与 dataList 一致 */}
           <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
             <Text style={styles.closeText}>✕</Text>
@@ -399,12 +517,36 @@ export function DataReportPanel({ payload, onClose }: Props) {
       </View>
       <Modal visible={fullscreen} animationType="slide" onRequestClose={() => setFullscreen(false)}>
         <View style={[styles.fullScreen, { backgroundColor: c.bg, width: winWidth }]}>
-          <View style={styles.toolbar}>
-            <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
-            <TouchableOpacity onPress={() => setFullscreen(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
-              <Text style={styles.closeText}>✕</Text>
+          <View style={styles.fsToolbar}>
+            {/* 返回按钮（替代关闭），标题居中 */}
+            <TouchableOpacity onPress={() => setFullscreen(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.fsBack}>
+              <Text style={[styles.fsBackText, { color: c.accent }]}>‹ {t('card.back')}</Text>
             </TouchableOpacity>
+            <View style={styles.fsTitleWrap}>
+              <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
+            </View>
+            <View style={styles.fsBack} />
           </View>
+          {/* 全屏下图表类型切换：平铺按钮，比主面板的下拉更明显 */}
+          {canChart ? (
+            <View style={[styles.fsSwitcher, { borderBottomColor: c.cardBorder }]}>
+              {(['column', 'bar', 'line'] as DataReportChartType[]).map(tp => (
+                <TouchableOpacity
+                  key={tp}
+                  onPress={() => { setView('chart'); setChartType(tp); }}
+                  style={[styles.fsSwitchBtn, view === 'chart' && chartType === tp && { backgroundColor: `rgba(${c.accentRgb},0.22)`, borderColor: c.accent }]}
+                >
+                  <Text style={[styles.fsSwitchText, { color: view === 'chart' && chartType === tp ? c.accent : c.textDim }]}>{chartTypeLabel(tp)}</Text>
+                </TouchableOpacity>
+              ))}
+              <TouchableOpacity
+                onPress={() => setView('table')}
+                style={[styles.fsSwitchBtn, view === 'table' && { backgroundColor: `rgba(${c.accentRgb},0.22)`, borderColor: c.accent }]}
+              >
+                <Text style={[styles.fsSwitchText, { color: view === 'table' ? c.accent : c.textDim }]}>{t('card.reportTable')}</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
           {renderBlocks(winWidth, Math.floor(winHeight * 0.55))}
         </View>
       </Modal>
@@ -438,6 +580,8 @@ const styles = StyleSheet.create({
   toggleArrow: { fontSize: 16, lineHeight: 18, width: 16, textAlign: 'center' },
   // 与 dataList / 设置页同款：红色圆形关闭按钮
   closeBtn: { width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(220,53,69,0.9)', alignItems: 'center', justifyContent: 'center' },
+  collapseBtn: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.15)' },
+  bubble: { position: 'absolute', top: 96, width: 44, height: 44, borderRadius: 22, borderWidth: 2, alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   closeText: { color: '#fff', fontSize: 13, fontWeight: '700', lineHeight: 15 },
   toolbarActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   toolBtn: { paddingHorizontal: 6, paddingVertical: 4 },
@@ -451,8 +595,17 @@ const styles = StyleSheet.create({
   menuItemActive: { opacity: 0.8 },
   menuText: { fontSize: 12 },
   blocks: { paddingHorizontal: 8, paddingBottom: 8 },
+  followUps: { marginTop: 12, paddingTop: 10, borderTopWidth: 1 },
+  followUpsTitle: { fontSize: 14, fontWeight: '700', marginBottom: 8 },
+  followUpsChips: { flexDirection: 'column', gap: 6 },
+  followUpChip: { paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1 },
+  followUpChipText: { fontSize: 12, lineHeight: 18 },
   chart: { borderRadius: 8, marginVertical: 4 },
   noChart: { fontSize: 12, padding: 12, textAlign: 'center' },
+  legend: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center', paddingTop: 8, paddingBottom: 2 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  legendDot: { width: 9, height: 9, borderRadius: 2 },
+  legendText: { fontSize: 11 },
   image: { height: 160, marginVertical: 4 },
   tableScroll: { marginVertical: 4 },
   tableRow: { flexDirection: 'row', borderBottomWidth: 1, paddingVertical: 6 },
@@ -460,7 +613,14 @@ const styles = StyleSheet.create({
   tableHead: { opacity: 0.95 },
   tableCell: { minWidth: 80, paddingHorizontal: 8, fontSize: 12, textAlign: 'center' },
   tableHeadCell: { justifyContent: 'center' },
-  tableHeadText: { fontWeight: '600', fontSize: 12 },
+  tableHeadText: { fontWeight: '600', fontSize: 12, textAlign: 'center' },
   tableNum: { textAlign: 'center' },
   fullScreen: { flex: 1, paddingTop: 40 },
+  fsToolbar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingBottom: 10 },
+  fsBack: { minWidth: 60 },
+  fsBackText: { fontSize: 16 },
+  fsTitleWrap: { flex: 1, alignItems: 'center' },
+  fsSwitcher: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: 1 },
+  fsSwitchBtn: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 8, borderWidth: 1, borderColor: 'transparent' },
+  fsSwitchText: { fontSize: 13, fontWeight: '600' },
 });

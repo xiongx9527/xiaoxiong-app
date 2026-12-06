@@ -110,7 +110,7 @@ def load_config() -> dict:
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
 
     # 环境选择：dev / test / pro，默认 pro
-    env_name = os.environ.get("APP_ENV", "pro")
+    env_name = os.environ.get("APP_ENV", "dev")
     environments = cfg.get("environments", {})
     if env_name not in environments:
         die(f"未知环境 APP_ENV={env_name}，可选：{', '.join(environments) or '无'}")
@@ -608,6 +608,7 @@ def gen_app_json(cfg: dict) -> None:
         "name": cfg["moduleName"],
         "displayName": cfg["displayName"],
         "apiBaseUrl": cfg.get("apiBaseUrl", ""),  # 当前环境的 API 地址，RN 运行时读取
+        "env": os.environ.get("APP_ENV", "dev"),  # 当前环境 dev/test/pro，RN 运行时读取用于显示
     }
     write_file("app.json", json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 

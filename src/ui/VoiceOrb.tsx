@@ -1,9 +1,8 @@
 /** 中央灵犀：对应现有 uni_app 首页 .orb（148px 脉冲呼吸 + 96px 内核）。 */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTheme } from './theme';
-import { useOrbImage } from '../core/orbConfig';
 
 interface Props {
   phase: string;
@@ -140,7 +139,6 @@ function RecognizingIcon({ color }: { color: string }) {
 
 export function VoiceOrb({ phase, onPress, answering, speakingNow, onStage }: Props) {
   const { tokens: c } = useTheme();
-  const avatar = useOrbImage();
   const scale = useRef(new Animated.Value(1)).current;
   const rotate = useRef(new Animated.Value(0)).current;
 
@@ -191,11 +189,6 @@ export function VoiceOrb({ phase, onPress, answering, speakingNow, onStage }: Pr
   return (
     <TouchableOpacity onPress={onPress} accessibilityRole="button">
       <Animated.View style={[{ transform: [{ scale }, { rotate: spin }] }]}>
-        {avatar ? (
-          <View style={[styles.avatarWrap, { borderColor: c.speaking }]}>
-            <Image source={{ uri: avatar }} style={styles.avatar} />
-          </View>
-        ) : (
         /* 径向发光：多层同心圆，中心亮、边缘淡 */
         <View style={[styles.glowOuter, { backgroundColor: `rgba(${c.accentRgb},0.06)` }]}>
           <View style={[styles.glowMid, { backgroundColor: `rgba(${c.accentRgb},0.12)` }]}>
@@ -222,15 +215,12 @@ export function VoiceOrb({ phase, onPress, answering, speakingNow, onStage }: Pr
             </View>
           </View>
         </View>
-        )}
       </Animated.View>
     </TouchableOpacity>
   );
 }
 
 const styles = StyleSheet.create({
-  avatarWrap: { width: 148, height: 148, borderRadius: 74, borderWidth: 3, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },
-  avatar: { width: 148, height: 148, borderRadius: 74 },
   glowOuter: {
     width: 148, height: 148, borderRadius: 74,
     alignItems: 'center', justifyContent: 'center',

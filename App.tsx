@@ -26,7 +26,6 @@ import { remoteSkillDebug } from './src/core/tools/remoteSkill';
 import { loadWakeConfig } from './src/core/session/wakeConfig';
 import { loadFontConfig, fs, useFontScale } from './src/core/fontConfig';
 import { m } from './src/ui/metrics';
-import { loadOrbImage } from './src/core/orbConfig';
 import { loadDebug, useDebug } from './src/core/debugConfig';
 import { loadThink } from './src/core/thinkConfig';
 import { loadBargeInConfig } from './src/core/bargeInConfig';
@@ -35,11 +34,14 @@ import { loadLlmConfig } from './src/core/llmConfig';
 import { startNetworkMonitor, stopNetworkMonitor, onNetworkChange, getNetworkQuality, getNetworkInfo, type NetworkQuality } from './src/core/networkMonitor';
 import { loadVoices } from './src/core/voiceConfig';
 import { loadVadConfig } from './src/core/vadConfig';
-import { loadBgConfig, useBgMode, getBgImage, onBgModeChange, glowOpacity } from './src/core/bgConfig';
+import { loadBgConfig, useBgMode, useBgImage, glowOpacity } from './src/core/bgConfig';
+import { sqlite } from './src/core/storage/sqliteBridge';
+import { loadHistoryConfig, useHistoryVisible } from './src/core/historyConfig';
 import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
 import { SettingsSheet } from './src/ui/SettingsSheet';
+import { HistoryDrawer } from './src/ui/HistoryDrawer';
 import type { VoiceEvent, DataReportPayload, DataListPayload } from './src/core/voice/types';
 
 /** 事件类型 → 界面阶段（speaking 已合并进 answering，播报进度由 ttsStatus 表达） */
@@ -76,9 +78,10 @@ function App() {
   // 数据报表：skill 驱动的系统工具 show_data_report 触发，渲染在光球下方
   // 追问列表（followUps）随报表一起显示，有数据才显示
   const [dataReport, setDataReport] = useState<DataReportPayload | null>(null);
-  const [followUpsDismissed, setFollowUpsDismissed] = useState(false);
   // 数据列表：skill 驱动的系统工具 show_data_list 触发（好价等侧边列表，title 由 skill 动态传入）
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
+  const [reportCollapsed, setReportCollapsed] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState(false);
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -94,8 +97,10 @@ function App() {
   const [, forceRender] = useState(0);
   const { tokens: c } = useTheme();
   const bgMode = useBgMode();
-  const [bgImage, setBgImage] = useState<string | null>(getBgImage());
-  useEffect(() => onBgModeChange(() => setBgImage(getBgImage())), []);
+  const bgImage = useBgImage();
+  const historyVisible = useHistoryVisible();
+  // 稳定背景 Image source：避免 App 频繁重渲染时 RN 重新加载大图
+  const bgImageSource = useMemo(() => (bgImage ? { uri: bgImage } : undefined), [bgImage]);
 
   // 调试：定时刷新麦克风/KWS 统计
   useEffect(() => {
@@ -164,7 +169,7 @@ function App() {
     void loadWakeConfig().catch(() => undefined); // 加载页面可配的唤醒超时
     void loadFontConfig().catch(() => undefined); // 加载页面可配的字体大小
     void loadBgConfig().catch(() => undefined); // 加载页面可配的背景
-    void loadOrbImage().catch(() => undefined); // 加载小熊头像
+    void loadHistoryConfig().catch(() => undefined); // 加载历史对话显示开关
     void loadDebug().catch(() => undefined); // 加载调试模式
     void loadThink().catch(() => undefined); // 加载深度思考开关
     void loadBargeInConfig().catch(() => undefined); // 加载插话开关
@@ -186,11 +191,16 @@ function App() {
         setPhase(phaseFromEvent(e.type));
       }
       if (e.type === 'dataReport') {
-        setDataReport((e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null);
-        setFollowUpsDismissed(false); // 新报表：重置追问关闭态
+        const p = (e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null;
+        setDataReport(p);
+        setDataList(null); // 互斥：打开报表关掉数据列表
+        setReportCollapsed(false);
       }
       if (e.type === 'dataList') {
-        setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
+        const p = (e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null;
+        setDataList(p);
+        setDataReport(null); // 互斥：打开数据列表关掉报表
+        setListCollapsed(false);
       }
       if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); } // 新一轮重置失败标记
       if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
@@ -372,12 +382,17 @@ function App() {
         const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];
         if (PHASE_EVENTS.includes(e.type)) setPhase(phaseFromEvent(e.type));
         if (e.type === 'dataReport') {
-          setDataReport((e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null);
-          setFollowUpsDismissed(false);
-        }
+          const p = (e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null;
+          setDataReport(p);
+          setDataList(null);
+          setReportCollapsed(false);
+          }
         if (e.type === 'dataList') {
-          setDataList((e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null);
-        }
+          const p = (e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null;
+          setDataList(p);
+          setDataReport(null);
+          setListCollapsed(false);
+          }
         if (e.type === 'llmDone') { ttsFailedRef.current = false; setTtsStatus(prev => { logTtsStatus(prev, 'preparing', 'llmDone'); return 'preparing'; }); }
         if (e.type === 'ttsStart') { setSpeaking(true); setTtsStatus(prev => { logTtsStatus(prev, 'speaking', 'ttsStart'); return 'speaking'; }); }
         if (e.type === 'ttsEnd') {
@@ -532,6 +547,12 @@ function App() {
           <Text style={{ color: c.text, fontSize: fs(m.fontLg) }}>⚙</Text>
         </TouchableOpacity>
       </View>
+      {/* 历史对话侧栏：默认左侧常驻，设置页可开关 */}
+      {historyVisible && built.current ? (
+        <View style={styles.historyDock} pointerEvents="box-none">
+          <HistoryDrawer currentSessionId={built.current.session.id} />
+        </View>
+      ) : null}
 
       <View style={styles.stage}>
         {debug ? <Text style={styles.debugText}>{diag}</Text> : null}
@@ -544,7 +565,13 @@ function App() {
           speakingNow={speaking}
         />
         {/* 数据报表：光球下方展示（表格/图表/图片），新一轮 asr.final 自动清空 */}
-        {dataReport ? <DataReportPanel payload={dataReport} onClose={() => setDataReport(null)} /> : null}
+        {dataReport ? <DataReportPanel
+          payload={dataReport}
+          onClose={() => setDataReport(null)}
+          onSelectQuestion={(question) => { void built.current?.session.submitQuestion(question); }}
+          collapsed={reportCollapsed}
+          onToggleCollapse={() => setReportCollapsed(v => !v)}
+        /> : null}
       </View>
 
       {/* 底部文字：生成/回答中显示 LLM 吐的字；听态/完成态只显示正在说的草稿。
@@ -557,16 +584,13 @@ function App() {
         </Text>
       </View>
 
-      {/* 数据列表：skill 驱动 show_data_list 触发（好价等侧边列表，title 由 skill 动态传入） */}
-      {dataList ? <DataListPanel payload={dataList} onClose={() => setDataList(null)} /> : null}
-      {/* 推荐追问：随报表一起下发（followUps），有数据才显示；点条目直接追问；点 × 关闭 */}
-      {dataReport?.followUps?.length && !followUpsDismissed ? (
-        <DataListPanel
-          payload={{ title: dataReport.followUpsTitle ?? t('card.followUps'), items: dataReport.followUps.map(q => ({ title: q })) } as DataListPayload}
-          onClose={() => setFollowUpsDismissed(true)}
-          onSelect={(question: string) => { void built.current?.session.submitQuestion(question); setFollowUpsDismissed(true); }}
-        />
-      ) : null}
+      {/* 数据列表：skill 驱动 show_data_list 触发（好价等侧边列表）。追问已改为报表内嵌显示，不再用侧边列表。 */}
+      {dataList ? <DataListPanel
+        payload={dataList}
+        onClose={() => setDataList(null)}
+        collapsed={listCollapsed}
+        onToggleCollapse={() => setListCollapsed(v => !v)}
+      /> : null}
 
     </>
   );
@@ -574,7 +598,7 @@ function App() {
   // 背景层：图片在最底，背景设置（渐变/微光）叠加其上
   const bgLayer = (
     <>
-      {bgImage ? <Image source={{ uri: bgImage }} style={styles.bgImageAbs} resizeMode="cover" /> : null}
+      {bgImageSource ? <Image source={bgImageSource} style={styles.bgImageAbs} resizeMode="cover" /> : null}
       {bgMode === 'gradient' ? (
         <LinearGradient
           pointerEvents="none"
@@ -592,7 +616,16 @@ function App() {
           styles.glow,
           { backgroundColor: c.bgTop, opacity: bgImage ? glowOpacity() * 0.5 : glowOpacity() },
         ]} />
-      ) : null}
+      ) : (
+        /* 纯色：叠一层淡主题渐变，避免深色底发黑（尤其有背景图时） */
+        <LinearGradient
+          pointerEvents="none"
+          colors={[`rgba(${c.accentRgb},0.14)`, `rgba(${c.accentRgb},0.05)`, 'rgba(0,0,0,0)']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={styles.bgFill}
+        />
+      )}
     </>
   );
 
@@ -605,7 +638,8 @@ function App() {
 }
 
 const styles = StyleSheet.create({
-  page: { flex: 1, paddingHorizontal: 18, paddingTop: 24 },
+  page: { flex: 1, paddingHorizontal: 18, paddingTop: 24, position: 'relative' },
+  historyDock: { position: 'absolute', left: 8, top: 96, zIndex: 5 },
   header: { position: 'relative', height: 44 },
   networkBanner: { position: 'absolute', left: '15%', width: '70%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
   // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60

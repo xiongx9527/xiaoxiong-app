@@ -12,7 +12,7 @@ React Native 0.88.1 bare 工程，iOS / Android 双端。JS 入口 `index.js`，
 - `displayName`：应用显示名（iOS `CFBundleDisplayName` / Android `app_name`）
 - `branding`：logo、启动页 logo、背景色、文字色、标题/副标题
 - `ios.teamId`：签名团队 ID
-- `environments`：`dev` / `test` / `pro` 三套环境，可覆盖 `appId`、`displayName`、`exportMethod` 等；由 `APP_ENV` 选择，默认 `pro`（正式）
+- `environments`：`dev` / `test` / `pro` 三套环境，可覆盖 `appId`、`displayName`、`exportMethod` 等；由 `APP_ENV` 选择，默认 `dev`（开发；正式版用 `APP_ENV=pro`）
 
 环境切换示例：
 
@@ -72,6 +72,14 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - `candidatePaths()` 已用 `Platform.OS === 'android'` 控制 `asset:/` 候选；新增提示音或候选路径时保持这个隔离。
 - 诊断音效问题：release 包里 `console.log` 不转发到 syslog，用 `console.error`（`idevicesyslog` 里按 `JSERR` 搜）才能看到 JS 日志。
 
+## 背景图与缩略图（2026-12-06）
+
+- **小熊头像功能已完全移除**：设置页无「小熊头像」入口、光球不再显示自定义头像图片（`src/core/orbConfig.ts` 已删）、恢复默认光球动画。不要再加回。
+- 背景图存储用 **data URI + AsyncStorage**（`src/core/bgConfig.ts`）。**不要改成 file:// 落盘**——iPad 真机上写入失败导致选图后缩略图不显示。
+- 缩略图闪动根因不是存储方式，是**父组件重渲染**（debug 定时器等）让 Image 的 `source={{uri}}` 每次都是新对象 → RN 重复加载。解决：`bgConfig` 的 `useBgImage()` 响应式 hook + `SettingsSheet` 的 `BgThumb = memo()` + `useMemo` 稳定 source。改这块时保持这套机制。
+- 纯色模式也叠一层淡主题渐变（`rgba(accent,0.14)`），避免深色底发黑。
+- 设置页选图用 `ImagePicker` 的 `quality: 0.4` 压缩控制体积（不选 width/height——新版 ImagePicker 不支持这两个参数）。
+
 ## ASR / TTS 的 WS 连接复用（duplex）
 
 服务端 `/voice/v1/ws/inference`（文档 `https://25946kt718.goho.co/docs/ws`）是**长连接、可复用**：
@@ -94,16 +102,46 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - **`show_data_list` 已恢复**（`src/core/tools/dataListTool.ts`），专供**侧边列表 + 打开/复制链接**场景（好价 `smzdm-shopping`），`DataListPanel` / `SidePanel` 同时保留。问数报表仍走 `show_data_report`，不要用 `show_data_list` 显示报表。
 - `show_data_list` 的 payload **`title` 由 skill 动态传入**（如「今日好价 · 耳机」），客户端 `DataListPanel` 显示 `payload.title ?? payload.skillName ?? 兜底「数据列表」`——skill 不传就只能显示兜底文案。追问列表标题走 `show_data_report` 的 `followUpsTitle`。
 - skill 正文由服务端维护；`docs/superpowers/specs/` 下有可整篇替换的全文：`2026-12-06-show-data-report-skill.md`（问数）、`2026-12-06-smzdm-shopping-skill.md`（好价）。
-- 图表库：`react-native-chart-kit` + `react-native-svg`（**原生依赖**，新增后必须 `npm run build:ios:ipa` 完整构建 pod install，JS 快构不生效）。
+- **图表三种全部自绘**（`src/ui/DataReportPanel.tsx`）：
+  - column：自绘 `VerticalColumnView`（竖向柱 + y 轴刻度 + 柱顶数值 + x 标签）
+  - bar：自绘 `HorizontalBarView`（横向条，数值贴条形尾部跟着走）
+  - line：SVG 自绘 `LineChartSvg`（线宽 3 + 白色点，数据点上方显示数值）
+  - **弃用 chart-kit 的 BarChart**：深色主题下会画黑底且与另两种风格不一致。`react-native-chart-kit` 依赖仍在 package.json（历史遗留）但图表渲染不再用它。
+- 三种图表数值样式统一：字号 11 + 普通文字色 `c.text`。多 Y 系列时显示图例（色块 + 指标名，如平均分/最高分/最低分）。
 - 数据模型仿 app-product：chart 第一列 x、其余全数值列 y；`chartType` 仅 column/bar/line，pie/无数值 y 回退明细表；纯函数在 `src/core/report/chartModel.ts`。
-- 报表不跨轮：新一轮 `asr.final` 清空 dataReport。不碰音频链路（音量红线）。
+- 报表与数据列表**互斥**：收到 `dataReport` 自动清 `dataList`，反之亦然（App.tsx 两处 onEvent 都做了）。
+- 追问（`followUps`）**内嵌在报表里**（不是侧边 DataListPanel），点条目直接追问；报表/列表可收缩成小球（报表球主题色 `▥`、列表球暖橙 `☰`，都靠右），历史弹框里用 `noCollapse` 禁止收缩。
+- 数据模型：报表不跨轮（新一轮 `asr.final` 清空 dataReport）。不碰音频链路（音量红线）。
+
+## 历史对话（2026-12-06）
+
+- **持久化**：`src/core/storage/sqliteBridge.ts`（expo-sqlite，`xiaoxiong.db`）的 `chat_history` 表存 role/content/created_at/payload。`VoiceSession` 在识别/回答时写入，报表/列表 payload 在 `emit('dataReport'/'dataList')` 时暂存到 `pendingMediaPayload`，随 assistant 回复一起落库（事件顺序：payload 早于回复存库，不能在 App 层 attach）。
+- **LLM 回复合并**：`onSentence` 逐句累积到 `pendingAssistantText`，结束时合并存一条（不逐句存）；超时也把已吐的字合并存一条并标记 `[回答超时]`。
+- **侧栏** `src/ui/HistoryDrawer.tsx`：首页左侧常驻，默认收起成小圆球（主题色实心 + ☰），点开显示。范围可切「当前会话 / 所有会话」；所有会话只显示近 N 天（默认 3，配置在 `app.config.json` 的 `history.days`，也可在设置页改并持久化）。有 payload 的小熊消息带「查看数据详情」按钮，点开弹框完整渲染报表/列表（用户消息不显示按钮）。弹框正中间、尺寸大、用 `noCollapse` 禁收缩。
+- **设置页「历史对话」Group**：显示开关（`src/core/historyConfig.ts`，持久化 + 响应式）、保留天数（1/3/7/15/30）、清除历史（清除所有/一周/一月/清理保留天数前，红色按钮一行）。
+- **Hooks 规则**：`DataListPanel` / `DataReportPanel` 的 `if (collapsed) return` 必须在所有 hooks 之后——否则收缩切换时 hooks 数量变化会崩（实测崩溃）。
+
+## 版本与更新说明（2026-12-06）
+
+- 版本号在 `app.config.json` 的 `version`（手动改）。GitHub 仓库 `xiongx9527/xiaoxiong-app` 已设为 **public**（匿名可访问 Releases API）。
+- 设置页「应用信息」组：环境（仅 dev/test 显示）、版本、更新说明。版本行有「获取最新版本」按钮，手动检查 GitHub Release，有新版本显示标记。
+- 更新说明弹窗拉 `https://api.github.com/repos/xiongx9527/xiaoxiong-app/releases`，**pro 只显示正式版、dev/test 只显示 prerelease**（环境隔离）。
+- `npm run deploy -- <平台> github [dev|test|pro]`：tag 按环境加后缀——pro `v1.0.0`、dev `v1.0.0-dev`、test `v1.0.0-test`（后两者 `--prerelease`）。`GITHUB_TAG` 可覆盖基础 tag。
+
+## VAD 与 LLM 超时（2026-12-06）
+
+- VAD 设置合并：`src/core/vadConfig.ts` 只保留「灵敏度」一个档位（low/medium/high），一档决定 margin/底噪倍数/阈值下限三元组；原「底噪倍数」「音量下限」两个设置已删（功能重叠）。分组名「语音检测(VAD)」改为「语音检测」。
+- LLM 两层超时都是 30s：上层 `Promise.race`（`llmTimeoutMs`）和底层 `xhr.timeout`。超时提示（红字 + 语音）**前置**，不等数据抢救。
+- 超时数据抢救：`RnChatModel` 在 abort/ontimeout 回调调 `rescue()`，把 `xhr.responseText` 未解析部分 + `lineBuffer` 残留半行解析入队；`VoiceSession` 超时 catch 等最多 1.5s 让 rescue 数据吐完再存历史，保证数据完整。
+- 闲聊不误触发问数：`matchSkillsByText` 要求 ≥2 个 bigram 重合（之前 1 个就命中）；systemPrompt 加闲聊兜底（直接回答不调工具/不读 skill）。
 
 ## 统一构建 / 安装脚本
 
 ```bash
 npm run build -- ios|android|all       # 默认 all
 npm run install -- ios|android|all     # 默认 all，支持 USB 与 Wi-Fi
-npm run deploy -- ios|android|all device       # 构建 + 安装
+npm run deploy -- ios|android|all device [dev|test|pro]  # 构建 + 安装（环境可选，默认 dev）
+npm run deploy -- ios github dev               # dev 版发 GitHub（预发布 tag v1.0.0-dev）
 npm run deploy:appstore                        # App Store Connect
 npm run deploy:market                          # Android 应用市场（AAB）
 npm run deploy:github                          # GitHub Release
@@ -113,7 +151,8 @@ npm run deploy:github                          # GitHub Release
 
 - `scripts/build.sh [ios|android|all]`：统一构建入口，分发到 `build-ios-ipa.sh` / `build-android-apk.sh`
 - `scripts/install.sh [ios|android|all] [iOS设备UDID]`：iOS 用 `devicectl`（USB 或已配对 Wi-Fi 设备；`IOS_DEVICE_UDID` / `IOS_DEVICE_NAME` 指定）；Android 用 `adb`，支持 `ANDROID_SERIAL=IP:5555`、`ANDROID_DEVICE_IP` 或 `INSTALL_WIRELESS=1` 自动 tcpip
-- `scripts/deploy.sh [ios|android|all] [device|appstore|market|github]`：发布入口，**强制 `APP_ENV=pro` + Release 正式构建**，忽略外部的 dev/test/Debug 设置。`appstore` 需要 `APPSTORE_API_KEY_ID` / `APPSTORE_ISSUER_ID`；`market` 需要 `ANDROID_KEYSTORE` 等正式签名变量；支持多市场，`ANDROID_MARKET=google-play,huawei,xiaomi` 逗号分隔，每个市场可用 `ANDROID_MARKET_<大写名>_UPLOAD_URL` / `_TOKEN` 单独配置，或用 `ANDROID_MARKET_UPLOAD_URL` / `ANDROID_MARKET_TOKEN` 通用配置；Google Play 走 `GOOGLE_PLAY_JSON_KEY` + fastlane。`github` 需要 `GITHUB_TAG` 与已登录的 `gh`。可用 `DEPLOY_SKIP_BUILD=1` 复用已有产物。
+- `scripts/deploy.sh [ios|android|all] [device|appstore|market|github] [dev|test|pro]`：发布入口，第三个参数（或 `DEPLOY_ENV`）选环境，**默认 dev**，Release 构建。`appstore` / `market` 只允许 pro；`device` / `github` 三个环境都可以。`appstore` 需要 `APPSTORE_API_KEY_ID` / `APPSTORE_ISSUER_ID`；`market` 需要 `ANDROID_KEYSTORE` 等正式签名变量；支持多市场，`ANDROID_MARKET=google-play,huawei,xiaomi` 逗号分隔，每个市场可用 `ANDROID_MARKET_<大写名>_UPLOAD_URL` / `_TOKEN` 单独配置，或用 `ANDROID_MARKET_UPLOAD_URL` / `ANDROID_MARKET_TOKEN` 通用配置；Google Play 走 `GOOGLE_PLAY_JSON_KEY` + fastlane。
+  - **GitHub 发布按环境隔离**：tag 自动加环境后缀——pro=`v1.0.0`（正式 Release），dev=`v1.0.0-dev`、test=`v1.0.0-test`（标记 `--prerelease`）；`GITHUB_TAG` 可覆盖基础 tag。需已登录 `gh`。这与 App 内更新说明的环境隔离对应（pro 看正式版，dev/test 看预发布）。可用 `DEPLOY_SKIP_BUILD=1` 复用已有产物。
 
 也可以直接调用单端脚本：`npm run build:ios:ipa`、`npm run build:android:apk`、`npm run install:ios`、`npm run install:android`。
 
@@ -127,7 +166,7 @@ npm run deploy:github                          # GitHub Release
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
-| `APP_ENV` | 环境 dev / test / pro | `pro` |
+| `APP_ENV` | 环境 dev / test / pro | `dev` |
 | `APP_ID` / `APP_DISPLAY_NAME` / `APP_VERSION` / `APP_BUILD_NUMBER` / `IOS_TEAM_ID` | 覆盖 `app.config.json` 的本次生成值 | 配置文件 |
 | `SCHEME` / `IOS_CONFIGURATION` / `IOS_SDK` / `EXPORT_METHOD` / `EXPORT_OPTIONS_PLIST` | iOS 构建 scheme / 配置 / SDK / 导出方式 | `xiaoxiongApp` / `Release` / `iphoneos` / 环境配置 / 自动生成 |
 | `IOS_WORKSPACE` / `IOS_ARCHIVE_PATH` / `IOS_EXPORT_DIR` / `IPA_NAME` | iOS 路径覆盖 | `build/ios/...` |

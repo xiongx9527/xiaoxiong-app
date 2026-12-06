@@ -108,6 +108,10 @@ const injected = injectedConfig();
 
 /** 当前环境的 API 基地址（由 config:sync 按 APP_ENV 写入 app.json） */
 export const API_BASE = runtimeAppJson.apiBaseUrl || '';
+/** 当前环境 dev/test/pro（由 config:sync 写入 app.json），用于设置页显示 */
+export const APP_ENV = (runtimeAppJson as { env?: string }).env || 'pro';
+/** 应用版本（app.config.json，config:sync 会同步到原生） */
+export const APP_VERSION = (appConfig as { version?: string }).version || '1.0.0';
 /** 三端 API 前缀：ASR(STT) / LLM / TTS 各自独立路径 */
 export const API_ENDPOINTS = {
   asr: `${API_BASE}/voice/v1`,

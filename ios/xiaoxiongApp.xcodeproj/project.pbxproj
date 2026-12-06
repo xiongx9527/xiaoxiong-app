@@ -330,7 +330,7 @@
 					"-lc++",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_DEBUG";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.xiongxiao.xiaoxiongapp";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.xiongxiao.xiaoxiongapp.dev";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = Z2T699MM6K;
 				PRODUCT_NAME = xiaoxiongApp;
@@ -362,7 +362,7 @@
 					"-lc++",
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -D EXPO_CONFIGURATION_RELEASE";
-				PRODUCT_BUNDLE_IDENTIFIER = "com.xiongxiao.xiaoxiongapp";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.xiongxiao.xiaoxiongapp.dev";
 				CODE_SIGN_STYLE = Automatic;
 				DEVELOPMENT_TEAM = Z2T699MM6K;
 				PRODUCT_NAME = xiaoxiongApp;

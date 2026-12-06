@@ -3,22 +3,24 @@
  * 参照 app-product 的设置页风格：渐变导航 + 分组卡片 + 设置行 + 色板。
  */
 
-import React, { useEffect, useState } from 'react';
-import { Image, Modal, ScrollView, StatusBar, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import React, { memo, useEffect, useMemo, useState } from 'react';
+import { Alert, Image, Linking, Modal, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { sqlite } from '../core/storage/sqliteBridge';
+import { APP_ENV, APP_VERSION } from '../config';
 import { getLocale, onLocaleChange, setLocale, t, type Locale } from '../core/i18n';
 import { setTheme, useTheme, THEME_COLORS, type ThemeMode } from './theme';
 import { getWakeConfig, setWakeConfig, onWakeConfigChange } from '../core/session/wakeConfig';
 import appConfig from '../../app.config.json';
 import { m } from './metrics';
 import { fs, setFontScale, useFontScale, FONT_SCALE_OPTIONS, onFontScaleChange, getFontColorKey, setFontColor, FONT_COLORS, FONT_COLOR_KEYS, getFontWeightKey, setFontWeight, FONT_WEIGHTS, FONT_WEIGHT_KEYS } from '../core/fontConfig';
-import { setBgMode, setBgImage, getBgImage, useBgMode, onBgModeChange, getGlowIntensity, setGlowIntensity, type BgMode, type GlowIntensity } from '../core/bgConfig';
+import { setBgMode, setBgImage, useBgMode, useBgImage, useBgThumb, onBgModeChange, getGlowIntensity, setGlowIntensity, type BgMode, type GlowIntensity } from '../core/bgConfig';
+import { setHistoryVisible, useHistoryVisible, setHistoryDays, useHistoryDays, HISTORY_DAY_OPTIONS } from '../core/historyConfig';
 import * as ImagePicker from 'expo-image-picker';
-import { setOrbImage, getOrbImage, useOrbImage } from '../core/orbConfig';
 import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
 import { isAutoExitEnabled, setAutoExitEnabled, onAutoExitChange } from '../core/autoExitConfig';
 import {
   getVadConfig, setVadConfig, onVadConfigChange, useVadConfig,
-  VAD_SENSITIVITY_OPTIONS, VAD_NOISE_FACTOR_OPTIONS, VAD_FLOOR_OPTIONS,
+  VAD_SENSITIVITY_OPTIONS,
 } from '../core/vadConfig';
 
 interface Props {
@@ -50,24 +52,156 @@ const Group = React.memo(({ title, open, onToggle, cardBg, cardBorder, accent, f
   </View>
 ));
 
+/**
+ * 背景图缩略图：关键——不消费任何 React Context（尤其 useTheme）。
+ * App 的 debug 定时器每秒重渲染，theme context value 每次都是新对象，会绕过 memo 强制重渲染
+ * 所有 useTheme() 消费者 → Image 反复重载 → "有图↔空白框"闪动。
+ * 此组件只订阅 bgConfig（低频），source 用模块级缓存保证引用永久稳定。
+ */
+const thumbSourceCache = new Map<string, { uri: string }>();
+function stableThumbSource(uri: string | null): { uri: string } | undefined {
+  if (!uri) return undefined;
+  let s = thumbSourceCache.get(uri);
+  if (!s) { s = { uri }; thumbSourceCache.set(uri, s); }
+  return s;
+}
+const BgThumb = memo(function BgThumb() {
+  const uri = useBgThumb();
+  const source = stableThumbSource(uri); // 不调 useTheme，不接收 props，引用永久稳定
+  if (!source) return <View style={[styles.thumb, { borderColor: 'rgba(255,255,255,0.1)' }]} />;
+  return <Image source={source} style={styles.thumb} />;
+});
+
+interface ReleaseAsset { name: string; browser_download_url: string }
+interface ReleaseInfo { tag_name: string; name: string | null; body: string | null; html_url: string; published_at: string | null; prerelease?: boolean; draft?: boolean; assets?: ReleaseAsset[] }
+
+/** 从 release assets 取适合当前平台的安装包链接，没有则跳 release 页 */
+function releaseDownloadUrl(r: ReleaseInfo): string {
+  const assets = r.assets ?? [];
+  const ext = Platform.OS === 'android' ? '.apk' : '.ipa';
+  const hit = assets.find(a => a.name.toLowerCase().endsWith(ext));
+  return hit?.browser_download_url || r.html_url;
+}
+
+/** 按环境拉取 GitHub Releases：pro 只看正式版，dev/test 只看预发布 */
+async function fetchReleases(signal: AbortSignal): Promise<ReleaseInfo[]> {
+  const res = await fetch('https://api.github.com/repos/xiongx9527/xiaoxiong-app/releases', {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'xiaoxiong-app' },
+    signal,
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json() as ReleaseInfo[];
+  const all = Array.isArray(data) ? data.filter(r => !r.draft) : [];
+  const wantPre = APP_ENV !== 'pro';
+  return all.filter(r => !!r.prerelease === wantPre).slice(0, 10);
+}
+
+/** 版本比较：v1.1.0 > 1.0.0，忽略 tag 前缀与非数字段 */
+function isNewerVersion(tag: string, current: string): boolean {
+  const parse = (s: string) => s.replace(/^v/i, '').split(/[.\-]/).slice(0, 3).map(n => Number(n) || 0);
+  const a = parse(tag), b = parse(current);
+  for (let i = 0; i < 3; i++) {
+    if ((a[i] ?? 0) > (b[i] ?? 0)) return true;
+    if ((a[i] ?? 0) < (b[i] ?? 0)) return false;
+  }
+  return false;
+}
+
+/** 更新说明：拉取 GitHub Releases 显示，点条目跳浏览器 */
+const ChangelogModal = memo(function ChangelogModal({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+  const { tokens: tc } = useTheme();
+  const [releases, setReleases] = useState<ReleaseInfo[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    setLoading(true);
+    setFailed(false);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    fetchReleases(ctrl.signal)
+      .then(data => setReleases(data))
+      .catch(() => setFailed(true))
+      .finally(() => { clearTimeout(timer); setLoading(false); });
+    return () => { ctrl.abort(); clearTimeout(timer); };
+  }, [visible]);
+
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <View style={[styles.changelogRoot, { backgroundColor: tc.bg }]}>
+        <View style={[styles.modalHead, { borderBottomColor: tc.cardBorder }]}>
+          <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Text style={{ color: tc.accent, fontSize: 16 }}>‹ {t('card.back')}</Text>
+          </TouchableOpacity>
+          <Text style={{ color: tc.accent, fontSize: m.fontLg, fontWeight: '600' }}>{t('settings.changelog')}</Text>
+          <View style={{ width: 40 }} />
+        </View>
+        <ScrollView style={styles.changelogBody}>
+          {loading ? <Text style={[styles.changelogText, { color: tc.textDim }]}>{t('settings.changelogLoad')}</Text> : null}
+          {failed ? <Text style={[styles.changelogText, { color: tc.textDim }]}>{t('settings.changelogFail')}</Text> : null}
+          {!loading && !failed && releases?.length === 0 ? <Text style={[styles.changelogText, { color: tc.textDim }]}>{t('settings.changelogEmpty')}</Text> : null}
+          {releases?.map(r => (
+            <View key={r.tag_name} style={[styles.releaseCard, { backgroundColor: tc.cardBg, borderColor: tc.cardBorder }]}>
+              <TouchableOpacity onPress={() => { void Linking.openURL(r.html_url); }}>
+                <Text style={[styles.releaseTitle, { color: tc.text }]}>{r.name || r.tag_name}</Text>
+                <Text style={[styles.releaseDate, { color: tc.textDim }]}>{r.tag_name}{r.published_at ? ` · ${r.published_at.slice(0, 10)}` : ''}</Text>
+                {r.body ? <Text style={[styles.releaseBody, { color: tc.textMuted }]}>{r.body}</Text> : null}
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.downloadBtn, { borderColor: tc.accent }]} onPress={() => { void Linking.openURL(releaseDownloadUrl(r)); }}>
+                <Text style={[styles.downloadBtnText, { color: tc.accent }]}>{t('settings.download')}</Text>
+              </TouchableOpacity>
+            </View>
+          ))}
+        </ScrollView>
+      </View>
+    </Modal>
+  );
+});
+
 export function SettingsSheet({ visible, onClose }: Props) {
   const { tokens, mode } = useTheme(); // mode 响应式，切换主题立即更新选中态
   const fontScale = useFontScale();
   const [fontColorKey, setFontColorKey] = useState(getFontColorKey());
   const [fontWeightKey, setFontWeightKey] = useState(getFontWeightKey());
   const [debug, setDebugState] = useState(isDebug());
+  const historyVisible = useHistoryVisible();
+  const historyDays = useHistoryDays();
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
   useEffect(() => onDebugChange(() => setDebugState(isDebug())), []);
   useEffect(() => onAutoExitChange(() => setAutoExitState(isAutoExitEnabled())), []);
+  // 手动检查新版本：点版本行的「获取最新版本」按钮触发，发现则在版本行显示标记
+  const [checkingVersion, setCheckingVersion] = useState(false);
+  const checkLatestVersion = () => {
+    if (checkingVersion) return;
+    setCheckingVersion(true);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    fetchReleases(ctrl.signal)
+      .then(list => {
+        const latest = list[0];
+        setNewVersionTag(latest && isNewerVersion(latest.tag_name, APP_VERSION) ? latest.tag_name : null);
+        setVersionCheckResult(latest ? (isNewerVersion(latest.tag_name, APP_VERSION) ? 'new' : 'current') : 'empty');
+      })
+      .catch(() => { setVersionCheckResult('fail'); })
+      .finally(() => { clearTimeout(timer); setCheckingVersion(false); });
+  };
+  const [versionCheckResult, setVersionCheckResult] = useState<'new' | 'current' | 'empty' | 'fail' | null>(null);
   const bgMode = useBgMode();
+  const bgUri = useBgThumb(); // 缩略图专用：小图，避免小 Image 反复解码原图大图
+  const bgFull = useBgImage(); // 原图：预览大图用
+  // 稳定 Image source：source={{uri}} 每次父组件重渲染都是新对象，RN 会重新加载大图导致缩略图闪动
+  const bgImageSource = useMemo(() => (bgFull ? { uri: bgFull } : undefined), [bgFull]);
   const [glowIntensity, setGlowIntensityState] = useState<GlowIntensity>(getGlowIntensity());
   useEffect(() => onBgModeChange(() => setGlowIntensityState(getGlowIntensity())), []);
-  const [bgUri, setBgUri] = useState<string | null>(getBgImage());
-  const [orbUri, setOrbUri] = useState<string | null>(getOrbImage());
   const [previewing, setPreviewing] = useState(false);
-  useEffect(() => { if (visible) { setBgUri(getBgImage()); setOrbUri(getOrbImage()); } }, [visible]);
+  const [changelogOpen, setChangelogOpen] = useState(false);
+  const [newVersionTag, setNewVersionTag] = useState<string | null>(null);
+  /** 应用背景图：data URI 存一份；缩略图闪动由 BgThumb 自订阅 hook 隔离父组件重渲染解决 */
+  const applyBg = async (fullDataUri: string) => {
+    await setBgImage(fullDataUri);
+  };
   /** 通用选图：source=camera|album，选到后回调 base64 data URI */
   const pickImage = async (source: 'camera' | 'album', onPicked: (uri: string) => void) => {
     const perm = source === 'camera'
@@ -75,8 +209,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
       : await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) return;
     const res = source === 'camera'
-      ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.55, base64: true })
-      : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.55, base64: true });
+      ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.4, base64: true })
+      : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.4, base64: true });
     if (!res.canceled && res.assets?.[0]?.base64) onPicked(`data:image/jpeg;base64,${res.assets[0].base64}`);
   };
 
@@ -269,16 +403,16 @@ export function SettingsSheet({ visible, onClose }: Props) {
             {bgUri ? (
               <View style={styles.thumbRow}>
                 <TouchableOpacity onPress={() => setPreviewing(true)} hitSlop={{ top: m.sm, bottom: m.sm, left: m.sm, right: m.sm }}>
-                  <Image source={{ uri: bgUri }} style={[styles.thumb, { borderColor: tokens.border }]} />
+                  <BgThumb />
                 </TouchableOpacity>
                 <TouchableOpacity
-                  onPress={async () => { await pickImage('album', async u => { await setBgImage(u); setBgUri(u); }); }}
+                  onPress={async () => { await pickImage('album', async u => { await applyBg(u); }); }}
                   style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 10 }]}
                 >
                   <Text style={[styles.chipText, { ...chipText(false), fontSize: m.fontXs, fontWeight: tokens.fontWeight }]}>更换</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  onPress={() => { void setBgImage(null).then(() => setBgUri(null)).catch(() => undefined); }}
+                  onPress={() => { void setBgImage(null).catch(() => undefined); }}
                   style={styles.thumbClear}
                   hitSlop={{ top: m.sm, bottom: m.sm, left: m.sm, right: m.sm }}
                 >
@@ -291,10 +425,9 @@ export function SettingsSheet({ visible, onClose }: Props) {
                   onPress={async () => {
                     const perm = await ImagePicker.requestCameraPermissionsAsync();
                     if (!perm.granted) return;
-                    const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.5, base64: true });
-                    if (!res.canceled && res.assets?.[0]?.uri) {
-                      await setBgImage(res.assets[0].base64 ?? res.assets[0].uri);
-                      setBgUri(res.assets[0].uri);
+                    const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.4, base64: true });
+                    if (!res.canceled && res.assets?.[0]?.base64) {
+                      await applyBg(`data:image/jpeg;base64,${res.assets[0].base64}`);
                     }
                   }}
                   style={[styles.chip, selectedChip(false)]}
@@ -305,61 +438,9 @@ export function SettingsSheet({ visible, onClose }: Props) {
                   onPress={async () => {
                     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
                     if (!perm.granted) return;
-                    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.5, base64: true });
-                    if (!res.canceled && res.assets?.[0]?.uri) {
-                      await setBgImage(res.assets[0].base64 ?? res.assets[0].uri);
-                      setBgUri(res.assets[0].uri);
-                    }
-                  }}
-                  style={[styles.chip, selectedChip(false)]}
-                >
-                  <Text style={[styles.chipText, { ...chipText(false), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.bgPick')}</Text>
-                </TouchableOpacity>
-              </View>
-            )}
-          </SettingRow>
-          <SettingRow label={t('settings.orbAvatar')}>
-            {orbUri ? (
-              <View style={styles.thumbRow}>
-                <Image source={{ uri: orbUri }} style={[styles.thumb, { borderColor: tokens.accent }]} />
-                <TouchableOpacity
-                  onPress={async () => { await pickImage('album', async u => { await setOrbImage(u); setOrbUri(u); }); }}
-                  style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 10 }]}
-                >
-                  <Text style={[styles.chipText, { ...chipText(false), fontSize: m.fontXs, fontWeight: tokens.fontWeight }]}>更换</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => { void setOrbImage(null).then(() => setOrbUri(null)).catch(() => undefined); }}
-                  style={styles.thumbClear}
-                  hitSlop={{ top: m.sm, bottom: m.sm, left: m.sm, right: m.sm }}
-                >
-                  <Text style={styles.thumbClearText}>✕</Text>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.chips}>
-                <TouchableOpacity
-                  onPress={async () => {
-                    const perm = await ImagePicker.requestCameraPermissionsAsync();
-                    if (!perm.granted) return;
-                    const res = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
+                    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.4, base64: true });
                     if (!res.canceled && res.assets?.[0]?.base64) {
-                      const u = `data:image/jpeg;base64,${res.assets[0].base64}`;
-                      await setOrbImage(u); setOrbUri(u);
-                    }
-                  }}
-                  style={[styles.chip, selectedChip(false)]}
-                >
-                  <Text style={[styles.chipText, { ...chipText(false), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.bgCamera')}</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={async () => {
-                    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-                    if (!perm.granted) return;
-                    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, base64: true });
-                    if (!res.canceled && res.assets?.[0]?.base64) {
-                      const u = `data:image/jpeg;base64,${res.assets[0].base64}`;
-                      await setOrbImage(u); setOrbUri(u);
+                      await applyBg(`data:image/jpeg;base64,${res.assets[0].base64}`);
                     }
                   }}
                   style={[styles.chip, selectedChip(false)]}
@@ -407,25 +488,76 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadNoiseFactor')} hint={t('settings.vadNoiseFactorHint')}>
+        </Group>
+
+        {/* 历史对话 */}
+        <Group {...groupProps(t('settings.groupHistory'), false)}>
+          <SettingRow label={t('settings.showHistory')} hint={t('settings.showHistoryHint')}>
+            <Switch
+              value={historyVisible}
+              onValueChange={on => { void setHistoryVisible(on); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={historyVisible ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.historyDays')} hint={t('settings.historyDaysHint')}>
             <View style={styles.chips}>
-              {VAD_NOISE_FACTOR_OPTIONS.map(f => (
-                <TouchableOpacity key={f} onPress={() => { void setVadConfig({ noiseFactor: f }).catch(() => undefined); }}
-                  style={[styles.chip, selectedChip(vad.noiseFactor === f)]}>
-                  <Text style={[styles.chipText, { ...chipText(vad.noiseFactor === f), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{f.toFixed(1)}</Text>
+              {HISTORY_DAY_OPTIONS.map(d => (
+                <TouchableOpacity key={d} onPress={() => { void setHistoryDays(d); }}
+                  style={[styles.chip, selectedChip(historyDays === d)]}>
+                  <Text style={[styles.chipText, chipText(historyDays === d), { fontSize: m.fontSm }]}>{d}</Text>
                 </TouchableOpacity>
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadFloor')} hint={t('settings.vadFloorHint')}>
-            <View style={styles.chips}>
-              {VAD_FLOOR_OPTIONS.map(f => (
-                <TouchableOpacity key={f} onPress={() => { void setVadConfig({ thresholdFloor: f }).catch(() => undefined); }}
-                  style={[styles.chip, selectedChip(vad.thresholdFloor === f)]}>
-                  <Text style={[styles.chipText, { ...chipText(vad.thresholdFloor === f), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{f}</Text>
+          <SettingRow label={t('settings.clearHistory')}>
+            <View style={styles.clearBtns}>
+              {([
+                { label: t('settings.clearAll'), days: 0 },
+                { label: t('settings.clearWeek'), days: 7 },
+                { label: t('settings.clearMonth'), days: 30 },
+                { label: t('settings.clearBeforeDays'), days: historyDays },
+              ] as const).map(btn => (
+                <TouchableOpacity
+                  key={btn.label}
+                  onPress={() => {
+                    Alert.alert(t('settings.clearHistory'), t('settings.clearConfirm'), [
+                      { text: t('oauth.cancel'), style: 'cancel' },
+                      { text: btn.label, style: 'destructive', onPress: () => { void sqlite.clearHistory(btn.days); } },
+                    ]);
+                  }}
+                  style={styles.clearBtn}
+                >
+                  <Text style={styles.clearBtnText}>{btn.label}</Text>
                 </TouchableOpacity>
               ))}
             </View>
+          </SettingRow>
+        </Group>
+
+        {/* 应用信息 */}
+        <Group {...groupProps(t('settings.appInfo'), false)}>
+          {APP_ENV !== 'pro' ? (
+            <SettingRow label={t('settings.envLabel')}>
+              <Text style={styles.infoText}>{APP_ENV === 'dev' ? '开发' : '测试'} ({APP_ENV})</Text>
+            </SettingRow>
+          ) : null}
+          <SettingRow label={t('settings.versionLabel')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={styles.infoText}>{APP_VERSION}</Text>
+              {newVersionTag ? <Text style={styles.newVersionText}>{t('settings.newVersion')} {newVersionTag}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'current' ? <Text style={styles.infoText}>{t('settings.versionCurrent')}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'empty' ? <Text style={styles.infoText}>{t('settings.changelogEmpty')}</Text> : null}
+              {versionCheckResult === 'fail' ? <Text style={styles.newVersionText}>{t('settings.changelogFail')}</Text> : null}
+              <TouchableOpacity onPress={checkLatestVersion} disabled={checkingVersion} style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 8 }]}>
+                <Text style={[styles.chipText, chipText(false)]}>{checkingVersion ? t('settings.checkingVersion') : t('settings.checkVersion')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.changelog')}>
+            <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
+              <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
+            </TouchableOpacity>
           </SettingRow>
         </Group>
 
@@ -445,10 +577,11 @@ export function SettingsSheet({ visible, onClose }: Props) {
     </View>
     <Modal visible={previewing} transparent onRequestClose={() => setPreviewing(false)}>
       <TouchableOpacity style={styles.previewBackdrop} activeOpacity={1} onPress={() => setPreviewing(false)}>
-        {bgUri ? <Image source={{ uri: bgUri }} style={styles.previewImage} resizeMode="contain" /> : null}
+        {bgImageSource ? <Image source={bgImageSource} style={styles.previewImage} resizeMode="contain" /> : null}
         <Text style={styles.previewClose}>✕</Text>
       </TouchableOpacity>
     </Modal>
+    <ChangelogModal visible={changelogOpen} onClose={() => setChangelogOpen(false)} />
     </>
   );
 }
@@ -475,12 +608,28 @@ const styles = StyleSheet.create({
   colorDotRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   colorDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)' },
   thumbRow: { flexDirection: 'row', alignItems: 'center', gap: m.sm, height: 34 },
-  thumb: { width: 32, height: 32, borderRadius: m.radiusSm, borderWidth: m.hairline },
+  thumb: { width: 32, height: 32, borderRadius: m.radiusSm, borderWidth: m.hairline, borderColor: 'rgba(255,255,255,0.1)' },
   thumbClear: { width: 26, height: 26, borderRadius: 13, backgroundColor: 'rgba(220,53,69,0.9)', alignItems: 'center', justifyContent: 'center' },
   thumbClearText: { color: '#fff', fontSize: m.fontSm, fontWeight: '700' },
   previewBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', justifyContent: 'center', alignItems: 'center' },
   previewImage: { width: '100%', height: '80%' },
+  // 更新说明 / 应用信息
+  changelogRoot: { flex: 1 },
+  modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingTop: 24, paddingBottom: 12, borderBottomWidth: 1 },
+  changelogBody: { flex: 1, paddingHorizontal: 16, paddingVertical: 12 },
+  changelogText: { fontSize: 13, textAlign: 'center', padding: 20 },
+  releaseCard: { padding: 12, borderRadius: 10, borderWidth: 1, marginBottom: 12 },
+  releaseTitle: { fontSize: 14, fontWeight: '600' },
+  releaseDate: { fontSize: 11, marginTop: 4 },
+  releaseBody: { fontSize: 12, marginTop: 8, lineHeight: 18 },
+  infoText: { color: '#9aa1bd', fontSize: 12 },
+  downloadBtn: { marginTop: 10, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6, borderWidth: 1, alignSelf: 'flex-start' },
+  downloadBtnText: { fontSize: 12, fontWeight: '600' },
+  newVersionText: { color: '#ff6b6b', fontSize: 11, fontWeight: '600' },
   previewClose: { position: 'absolute', top: 50, right: 20, color: '#fff', fontSize: m.fontLg },
+  clearBtns: { flexDirection: 'row', flexWrap: 'nowrap', gap: 3, alignItems: 'center' },
+  clearBtn: { paddingVertical: 3, paddingHorizontal: 5, borderRadius: 5, borderWidth: 1, borderColor: '#ff6b6b' },
+  clearBtnText: { color: '#ff6b6b', fontSize: 9 },
   chip: { paddingVertical: m.sm - m.xs, paddingHorizontal: m.md + m.xs, borderRadius: m.radiusPill, borderWidth: m.hairline },
   chipText: { fontSize: m.fontSm },
   settingBlock: { gap: m.sm },

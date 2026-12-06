@@ -16,16 +16,35 @@ interface Props {
   onClose: () => void;
   /** 点条目文字触发追问（推荐追问场景），把 title 作为问题送回 LLM */
   onSelect?: (title: string) => void;
+  /** 弹框内嵌模式：去掉绝对定位，供父容器居中布局 */
+  inline?: boolean;
+  /** 禁用收缩（弹框内用） */
+  noCollapse?: boolean;
+  /** 收缩态：右侧小球（暖橙 + 列表图标），与报表小球样式区分 */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
-export function DataListPanel({ payload, onClose, onSelect }: Props) {
+export function DataListPanel({ payload, onClose, onSelect, inline, noCollapse, collapsed, onToggleCollapse }: Props) {
   const { tokens: c } = useTheme();
-  const accent = payload.style?.accent ?? '#5b8cff';
+  // Hooks 必须在任何条件 return 之前调用（否则 collapse 切换时 hooks 数量变化会导致 React 崩溃）
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
   const [copyError, setCopyError] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   // 打开链接：App 内 WebView 模态，顶部返回按钮退回列表（参照 app-product 独立 webview 页）
   const [webviewUrl, setWebviewUrl] = useState<string | null>(null);
+  if (collapsed) {
+    return (
+      <TouchableOpacity
+        onPress={onToggleCollapse}
+        style={[styles.bubble, { backgroundColor: c.cardBg, borderColor: '#ff8c42', right: 12 }]}
+        accessibilityLabel={t('card.dataList')}
+      >
+        <Text style={{ color: '#ff8c42', fontSize: 18 }}>☰</Text>
+      </TouchableOpacity>
+    );
+  }
+  const accent = payload.style?.accent ?? c.accent; // 默认跟随主题色，不再写死蓝色
   const openLink = (link?: string) => {
     if (link) setWebviewUrl(link);
   };
@@ -41,6 +60,9 @@ export function DataListPanel({ payload, onClose, onSelect }: Props) {
   return (
     <>
     <SidePanel
+      inline={inline}
+      noCollapse={noCollapse}
+      onToggleCollapse={onToggleCollapse}
       scene={payload.scene}
       style={payload.style}
       title={`${payload.title ?? payload.skillName ?? t('card.dataList')} · ${t('card.itemCount', { n: String(payload.items.length) })}`}
@@ -98,6 +120,7 @@ export function DataListPanel({ payload, onClose, onSelect }: Props) {
 
 const styles = StyleSheet.create({
   list: { flexGrow: 0 },
+  bubble: { position: 'absolute', top: 96, width: 44, height: 44, borderRadius: 22, borderWidth: 2, alignItems: 'center', justifyContent: 'center', zIndex: 10 },
   item: { paddingVertical: 8, borderBottomWidth: 1, borderLeftWidth: 0 },
   itemCompact: { paddingVertical: 4 },
   itemSelected: { borderLeftWidth: 3, paddingLeft: 6 },
