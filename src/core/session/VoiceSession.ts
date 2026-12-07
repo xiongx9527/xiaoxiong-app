@@ -120,6 +120,10 @@ export class VoiceSession {
   private recognizing = false;
   /** 本轮文本已提交 LLM：VAD 定稿与 ASR 静默兜底两条路径竞争，谁先提交锁住，避免同一句进两次 LLM */
   private textSubmitted = false;
+  /** ASR 识别在途：VAD 可能在 1 秒内连续触发两次定稿，第二次会把第一次的 generation 冲掉、
+   *  导致第一句（唤醒后紧跟的那句）的识别结果丢失、要说两遍。识别在途时忽略后续定稿 */
+  private utteranceInFlight = false;
+  private static readonly UTTERANCE_GUARD_MS = 8000;
   /** 进入「识别中」的时间戳：识别太快时也要让进度环至少可见一小段时间 */
   private recognizingStartedAt = 0;
   /** KWS 模型加载期间的音频缓存（约 3s）：就绪后回放，避免第一遍唤醒词丢失 */
@@ -868,9 +872,32 @@ export class VoiceSession {
    * - isBargeIn=true：主流程忙时的插话识别，失败静默
    * 识别成功后都走 enqueueUtterance，由 drainIfIdle 决定是否出栈。
    */
+  /** 识别在途锁：VAD 可能在 1 秒内连续触发两次定稿，第二次会冲掉第一次的 generation，
+   *  导致唤醒后第一句识别结果丢失（要说两遍）。在途时忽略后续定稿，8s 超时兜底释放 */
   private async handleUtterance(audio: Int16Array, isBargeIn = false): Promise<void> {
+    if (this.utteranceInFlight) {
+      return;
+    }
+    this.utteranceInFlight = true;
+    const guard = setTimeout(() => { this.utteranceInFlight = false; }, VoiceSession.UTTERANCE_GUARD_MS);
+    try { await this.handleUtteranceInner(audio, isBargeIn); }
+    finally { clearTimeout(guard); this.utteranceInFlight = false; }
+  }
+
+  private async handleUtteranceInner(audio: Int16Array, isBargeIn = false): Promise<void> {
     // 设备正在播报/播提示音时，VAD 提交的多半是播放声，直接丢弃——
     // 否则播放声会经 ASR（尤其 HTTP 兜底）被当成用户指令送进 LLM。
+    // 空段（VAD 无有效音频，仅用于复位状态）：绝不读 ASR 残留文本。
+    // 之前空段也会调 finish()，拿到 streamPartial 里残留的「我。」→ 没说话却一直识别出「我」。
+    if (audio.length === 0) {
+      this.streamPartial = '';
+      this.setAsrState('failed');
+      this.recognizing = false;
+      this.emit('asrFinal', '');
+      this.setPhase('listening');
+      void this.openAsrTurn(); // 复用连接开新 task，清掉残留 partial
+      return;
+    }
     if (isAudioPlaying() && !isBargeIn) {
       this.setAsrState('failed');
       this.recognizing = false;
@@ -1040,15 +1067,16 @@ export class VoiceSession {
       this.emit('llmStart');
       if (!aiHandler && !llm) throw new Error('AI gateway not ready');
 
-      // ── LLM：超时(默认12s) + 重试 + 失败安抚（语音） ──
-      // 不能等底层 30s 默认超时：超过阈值即判失败安抚，不让用户干等
+      // ── LLM：外层超时兜底 + 失败安抚（语音） ──
+      // 不重试：超时后底层重试 2 次（每次 45s + 退避）会让用户干等 2 分钟，
+      // 且重试的回复会迟到造成重复播报/历史重复。外层已有时速兜底，快速失败即可。
       let reply: string;
       const llmPromise = withRetry(
         () => aiHandler
           ? this.runAiHandler(text, onToken, signal, gen)
           : llm!.generate(text, onToken, signal),
         {
-          retries,
+          retries: 0,
           onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
         },
       );

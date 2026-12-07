@@ -237,7 +237,10 @@ export class RnChatModel extends ChatModelBase {
           rescue(); // 先抢救 xhr 里已有的数据，再 abort
           settled = true;
           try { xhr.abort(); } catch { /* ignore */ }
-          queue.close(new Error('Aborted'));
+          // 必须用 AbortError：withRetry 靠 name 判断是否跳过重试，否则超时后底层静默重试 2 次（每次 45s），用户干等 2 分钟
+          const e = new Error('Aborted');
+          e.name = 'AbortError';
+          queue.close(e);
         }
       };
       if (signal.aborted) onAbort();

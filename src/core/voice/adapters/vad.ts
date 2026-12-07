@@ -136,8 +136,9 @@ export class SileroVad implements IVad {
       this.voicedMs += chunkMs;
       this.segmentVoicedMs += chunkMs;
       this.voiceFrames++;
-      // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
-      const confirmFrames = this.bargeInMode ? 5 : 3;
+      // 确认语音需连续 5 帧（500ms）：3 帧（300ms）太短，唤醒后「我在」尾音/环境杂音
+      // 很容易连续 3 帧超阈值被当成说话 → ASR 识别成「我。」。插话模式同样 5 帧。
+      const confirmFrames = 5;
       if (!this.voiced && this.voiceFrames >= confirmFrames) {
         // 停顿切断过：把暂存段接回 buffer，合并成完整一句，不分段给 LLM
         if (this.pendingSegment.length) {
