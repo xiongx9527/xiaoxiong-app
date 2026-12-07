@@ -116,7 +116,7 @@
     "enabled": true,
     "name": "model-proxy",
     "transport": "streamable-http",
-    "url": "https://25946kt718.goho.co/mcp/",
+    "path": "/mcp/",
     "keepAliveMs": 30000
   },
   "vad": {

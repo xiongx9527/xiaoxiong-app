@@ -26,7 +26,8 @@ import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
 } from '../core/llmConfig';
-import { useMcpConfig, setMcpUrl, getDefaultMcpUrl, fetchMcpInstances, buildMcpUrlForInstance, type McpInstance } from '../core/mcpConfig';
+import { useMcpConfig, setMcpUrl, getDefaultMcpPath, fetchMcpInstances, buildMcpPathForInstance, type McpInstance } from '../core/mcpConfig';
+import { useApiKeyValue, setApiKeyValue } from '../core/apiKeyConfig';
 import { reconnectMcp } from '../core/tools/mcpTool';
 import { clearOAuthAll } from '../core/auth/oauthToken';
 import { clearMcpOAuthCache } from '../core/tools/mcpTool';
@@ -181,6 +182,9 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
   const [mcpInstances, setMcpInstances] = useState<McpInstance[]>([]);
   const [mcpFetching, setMcpFetching] = useState(false);
+  const apiKey = useApiKeyValue();
+  const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
+  useEffect(() => { setApiKeyDraft(apiKey); }, [apiKey]);
   // override 异步加载完成后同步一次到输入框（之后只在外部改变时同步，不打扰用户输入）
   useEffect(() => { setMcpDraft(mcpCfg.override); }, [mcpCfg.override]);
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
@@ -630,6 +634,38 @@ export function SettingsSheet({ visible, onClose }: Props) {
               <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
             </TouchableOpacity>
           </SettingRow>
+        </Group>
+
+        {/* 账号与安全 */}
+        <Group {...groupProps(t('settings.groupAccount'), false)}>
+          <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
+            <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.apiKey')}</Text>
+            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{t('settings.apiKeyHint')}</Text>
+            <TextInput
+              value={apiKeyDraft}
+              onChangeText={setApiKeyDraft}
+              placeholder={apiKey ? '••••••••' : t('settings.apiKey')}
+              placeholderTextColor={tokens.textMuted}
+              secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={[styles.mcpInput, { color: tokens.text, borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}
+            />
+            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
+              <TouchableOpacity onPress={() => setApiKeyDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
+                <Text style={[styles.chipText, { color: tokens.text }]}>{t('oauth.cancel')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  void setApiKeyValue(apiKeyDraft).then(() => {
+                    Alert.alert(t('oauth.requested'), t('settings.mcpSaved'));
+                  }).catch(() => undefined);
+                }}
+                style={[styles.chip, { borderColor: tokens.accent }]}>
+                <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
           <SettingRow label={t('settings.clearAuth')} hint={t('settings.clearAuthHint')}>
             <TouchableOpacity
               onPress={() => {
@@ -656,7 +692,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
             <TextInput
               value={mcpDraft}
               onChangeText={setMcpDraft}
-              placeholder={getDefaultMcpUrl()}
+              placeholder={getDefaultMcpPath()}
               placeholderTextColor={tokens.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -664,7 +700,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
               style={[styles.mcpInput, { color: tokens.text, borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}
             />
             <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 4 }}>
-              {t('settings.mcpDefault')}: {getDefaultMcpUrl()}
+              {t('settings.mcpDefault')}: {getDefaultMcpPath()}
             </Text>
             <View style={{ flexDirection: 'row', marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
               <TouchableOpacity onPress={() => setMcpDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
@@ -700,7 +736,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 {mcpInstances.map(inst => (
                   <TouchableOpacity
                     key={inst.slug}
-                    onPress={() => setMcpDraft(buildMcpUrlForInstance(inst.slug))}
+                    onPress={() => setMcpDraft(buildMcpPathForInstance(inst.slug))}
                     style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6, gap: 8 }}>
                     <View style={{ flexShrink: 1 }}>
                       <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>

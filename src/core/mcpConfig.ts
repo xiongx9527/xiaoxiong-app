@@ -7,21 +7,30 @@
  */
 import { useEffect, useState } from 'react';
 import { storage } from './storage';
-import { config } from '../config';
+import { config, API_BASE } from '../config';
 
-const K_MCP_URL = 'app.mcpUrl';
+const K_MCP_URL = 'app.mcpPath';
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
 function notify(): void { listeners.forEach(l => l()); }
 
-/** 默认地址（app.config.json / 注入） */
-export function getDefaultMcpUrl(): string {
-  return config.mcp?.url ?? '';
+/** 默认 path（app.config.json 的 mcp.path，如 /mcp/） */
+export function getDefaultMcpPath(): string {
+  return config.mcp?.path ?? '/mcp/';
 }
-/** 当前生效地址：覆盖值优先，空则用默认 */
+/** 默认完整地址 = API_BASE + path */
+export function getDefaultMcpUrl(): string {
+  return config.mcp?.url ?? `${API_BASE}${getDefaultMcpPath()}`;
+}
+/** 当前生效 path：覆盖值优先，空则用默认 */
+export function getMcpPath(): string {
+  return current.trim() || getDefaultMcpPath();
+}
+/** 当前生效完整地址 = API_BASE + path */
 export function getMcpUrl(): string {
-  return current.trim() || getDefaultMcpUrl();
+  const p = getMcpPath();
+  return `${API_BASE}${p.startsWith('/') ? p : '/' + p}`;
 }
 /** 原始覆盖值（空=使用默认） */
 export function getMcpUrlOverride(): string { return current; }
@@ -35,14 +44,10 @@ export interface McpInstance {
 /** 从当前 MCP 地址推导服务根，拉取可用实例列表。失败时返回空数组（不抛错）。 */
 export async function fetchMcpInstances(timeoutMs = 8000): Promise<McpInstance[]> {
   try {
-    const u = new URL(getMcpUrl());
-    // /mcp/ 或 /mcp/{slug}/ → 服务根
-    const idx = u.pathname.indexOf('/mcp/');
-    const base = idx >= 0 ? u.origin + u.pathname.slice(0, idx) : u.origin;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(`${base}/mcp/instances`, { signal: ctrl.signal });
+      const res = await fetch(`${API_BASE}/mcp/instances`, { signal: ctrl.signal });
       if (!res.ok) return [];
       const data = await res.json() as { instances?: McpInstance[] };
       return Array.isArray(data.instances) ? data.instances : [];
@@ -51,13 +56,10 @@ export async function fetchMcpInstances(timeoutMs = 8000): Promise<McpInstance[]
     }
   } catch { return []; }
 }
-/** 用实例 slug 拼完整 MCP 端点：https://host/mcp/{slug}/ */
-export function buildMcpUrlForInstance(slug: string): string {
-  const u = new URL(getMcpUrl());
-  const idx = u.pathname.indexOf('/mcp/');
-  const base = idx >= 0 ? u.origin + u.pathname.slice(0, idx) : u.origin;
+/** 用实例 slug 拼 MCP path：/mcp/{slug}/（设置页草稿填 path，host 由 API_BASE 提供） */
+export function buildMcpPathForInstance(slug: string): string {
   const clean = slug.trim();
-  return `${base}/mcp/${clean}/`;
+  return `/mcp/${clean}/`;
 }
 
 let current = '';
@@ -93,5 +95,5 @@ export function useMcpConfig(): { override: string; effective: string; isDefault
     void loadMcpConfig(); // 组件挂载时确保已加载（即使 App 启动未调）
     return () => { listeners.delete(fn); };
   }, []);
-  return { override, effective: override.trim() || getDefaultMcpUrl(), isDefault: !override.trim() };
+  return { override, effective: getMcpUrl(), isDefault: !override.trim() };
 }

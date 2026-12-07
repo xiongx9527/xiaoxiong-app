@@ -39,7 +39,9 @@ export interface AppConfig {
     enabled: boolean;
     name?: string;
     transport?: 'sse' | 'streamable-http';
-    url: string;
+    /** MCP 路径（如 /mcp/ 或 /mcp/default/），host 取 API_BASE。url 为完整地址（兼容外部注入，优先） */
+    path?: string;
+    url?: string;
     apiKey?: string;
     headers?: Record<string, string>;
     keepAliveMs?: number;
@@ -141,7 +143,13 @@ export const config: AppConfig = {
     api: injected.tts?.api ?? { ...(appConfig as any).tts?.api, baseUrl: API_ENDPOINTS.tts },
     sherpa: injected.tts?.sherpa ?? (appConfig as any).tts?.sherpa,
   },
-  mcp: injected.mcp ?? (appConfig as { mcp?: AppConfig['mcp'] }).mcp,
+  mcp: (() => {
+    const m = injected.mcp ?? (appConfig as { mcp?: AppConfig['mcp'] }).mcp;
+    if (!m) return m;
+    // path 优先：host 取 API_BASE，拼出完整 url；外部注入的完整 url 仍兼容
+    const url = m.url || (m.path ? `${API_BASE}${m.path.startsWith('/') ? m.path : '/' + m.path}` : '');
+    return { ...m, url };
+  })(),
   remoteSkills: injected.remoteSkills ?? (appConfig as { remoteSkills?: AppConfig['remoteSkills'] }).remoteSkills,
   streamTokens: injected.streamTokens ?? false,
   retryTimes: injected.retryTimes ?? 2,
@@ -167,6 +175,11 @@ export const config: AppConfig = {
  * 优先取顶层 config.apiKey（由 __APP_CONFIG__ 注入），为空时回退到各模块自己配的 key。
  */
 export function getApiKey(fallback?: string): string {
+  // 运行时覆盖（设置页填入，SecureStore）优先于编译时注入值
+  try {
+    const override = require('../core/apiKeyConfig').getApiKeyOverride() as string;
+    if (override) return override;
+  } catch { /* 模块未加载时忽略 */ }
   return config.apiKey || fallback || '';
 }
 
