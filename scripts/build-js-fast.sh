@@ -24,9 +24,13 @@ cp "$BUNDLE_DIR/main.jsbundle" "$TMP/$SCHEME.app/main.jsbundle"
 if [ -d "$BUNDLE_DIR/assets" ]; then
   cp -a "$BUNDLE_DIR/assets/." "$TMP/$SCHEME.app/" 2>/dev/null || true
 fi
-# 按 APP_ENV 覆盖 bundle id（默认 dev），与完整构建/config:sync 行为一致。
-# 归档里的 .app 是 pro 的，快构只换 JS，不跑 config:sync，这里补上 plist 覆盖。
+# 按 APP_ENV 覆盖 bundle id / 显示名 / scheme。
+# 关键：改 bundle id 需要该环境的 provisioning profile（Xcode 登录后完整构建生成）。
+# 归档 .app 自带 profile（初次完整构建时的环境），若快构改了 bundle id 却没有对应 profile，
+# 安装会报 0xe8008015。因此默认保持归档原生身份（只换 JS），可安装；
+# 只有 IOS_OVERRIDE_BUNDLE_ID=1 且归档已换成对应环境（已完整构建过）时才覆盖。
 APP_ENV="${APP_ENV:-dev}"
+OVERRIDE_BID="${IOS_OVERRIDE_BUNDLE_ID:-0}"
 read -r TARGET_BUNDLE_ID TARGET_DISPLAY_NAME TARGET_SCHEME < <(APP_ENV="$APP_ENV" python3 -c '
 import json, os
 c = json.load(open("app.config.json"))
@@ -35,26 +39,54 @@ env = c.get("environments", {}).get(e, {})
 scheme = {"dev": "xiaoxiongapp-dev", "test": "xiaoxiongapp-test"}.get(e, "xiaoxiongapp")
 print(env.get("appId") or c.get("appId", ""), env.get("displayName") or c.get("displayName", ""), scheme)
 ')
-if [[ -n "$TARGET_BUNDLE_ID" ]]; then
+if [[ "$OVERRIDE_BID" == "1" ]]; then
+  # 完整覆盖：bundle id / 显示名 / scheme / app.json env 全按 APP_ENV
   /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TARGET_BUNDLE_ID" "$TMP/$SCHEME.app/Info.plist"
-  echo "    bundle id -> $TARGET_BUNDLE_ID ($APP_ENV)"
-fi
-if [[ -n "$TARGET_DISPLAY_NAME" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $TARGET_DISPLAY_NAME" "$TMP/$SCHEME.app/Info.plist"
-  echo "    display name -> $TARGET_DISPLAY_NAME"
-fi
-# OAuth 回调 scheme 按环境隔离：每个 App 只注册自己那一个，避免三环境共存时回调串台
-/usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
-echo "    oauth scheme -> $TARGET_SCHEME"
-# 同步 app.json 的 env 字段：JS 层 APP_ENV 从它读取，决定 redirect_uri 用哪个 scheme
-python3 - "$APP_ENV" <<'PYEOF'
+  /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
+  python3 - "$APP_ENV" <<'PYEOF'
 import json, sys
 p = 'app.json'
 d = json.load(open(p))
 d['env'] = sys.argv[1]
 open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
 PYEOF
+  echo "    完整覆盖 -> $TARGET_BUNDLE_ID / $TARGET_SCHEME ($APP_ENV)"
+else
+  # 保持归档原生身份：从 embedded.mobileprovision 读出归档实际 bundle id，
+  # 并把 APP_ENV 校正为该 bundle id 对应环境，确保 JS 层 redirect_uri 与注册 scheme 一致。
+  ARCHIVED_BID="$(python3 - "$APP/embedded.mobileprovision" <<'PYEOF'
+import plistlib, re, sys
+data = open(sys.argv[1], 'rb').read()
+m = re.search(rb'<plist[^>]*>.*?</plist>', data, re.S)
+if m:
+    d = plistlib.loads(m.group(0))
+    aid = d.get('application-identifier') or d.get('Entitlements', {}).get('application-identifier', '')
+    print(aid.split('.', 1)[1] if '.' in aid else aid)
+PYEOF
+)"
+  ARCHIVED_ENV="$(python3 - "$ARCHIVED_BID" <<'PYEOF'
+import json, sys
+c = json.load(open('app.config.json'))
+bid = sys.argv[1]
+for k, v in c.get('environments', {}).items():
+    if v.get('appId') == bid:
+        print(k); break
+else:
+    print('pro' if bid == c.get('appId') else 'dev')
+PYEOF
+)"
+  APP_ENV="$ARCHIVED_ENV"
+  python3 - "$APP_ENV" <<'PYEOF'
+import json, sys
+p = 'app.json'
+d = json.load(open(p))
+d['env'] = sys.argv[1]
+open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
+PYEOF
+  echo "    保持归档身份 -> $ARCHIVED_BID ($APP_ENV)"
+fi
 
 echo "==> [3/4] 重新签名"
 IDENTITY="${IOS_SIGN_IDENTITY:-Apple Development: 348953327@qq.com (MTRVN85Z2Q)}"
@@ -62,7 +94,8 @@ TEAM="${IOS_TEAM_ID:-Z2T699MM6K}"
 # framework 保持原签名（archive 里已正确签名，不要 --deep 重复签）
 # 仅重新签名主可执行。用 python 生成干净的 entitlements，application-identifier 显式带新 bundle id。
 ENTITLES="$ROOT/build/ios/fast-entitlements.plist"
-python3 - "$ENTITLES" "$TEAM" "${TARGET_BUNDLE_ID:-com.xiongxiao.xiaoxiongapp}" <<'PYEOF'
+SIGN_BID="$([[ "$OVERRIDE_BID" == "1" ]] && echo "${TARGET_BUNDLE_ID:-com.xiongxiao.xiaoxiongapp}" || echo "${ARCHIVED_BID:-com.xiongxiao.xiaoxiongapp}")"
+python3 - "$ENTITLES" "$TEAM" "$SIGN_BID" <<'PYEOF'
 import plistlib, sys
 path, team, bid = sys.argv[1], sys.argv[2], sys.argv[3]
 d = {
