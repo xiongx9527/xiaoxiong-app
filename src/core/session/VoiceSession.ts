@@ -118,6 +118,8 @@ export class VoiceSession {
   private answeringActive = false;
   /** ASR 识别在途（onSpeechEnd→识别完成）：为 true 时不安排「还在吗」 */
   private recognizing = false;
+  /** 本轮文本已提交 LLM：VAD 定稿与 ASR 静默兜底两条路径竞争，谁先提交锁住，避免同一句进两次 LLM */
+  private textSubmitted = false;
   /** 进入「识别中」的时间戳：识别太快时也要让进度环至少可见一小段时间 */
   private recognizingStartedAt = 0;
   /** KWS 模型加载期间的音频缓存（约 3s）：就绪后回放，避免第一遍唤醒词丢失 */
@@ -469,6 +471,7 @@ export class VoiceSession {
     // 新一轮开始：取消上一轮残留的 ASR 静默兜底，避免旧定时把新草稿误定稿
     if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
     this.streamPartial = '';
+    this.textSubmitted = false; // 新一轮：解除上一轮的提交锁
     // 唤醒时刻强制开新 task（复用连接）：丢弃唤醒词期间已缓冲的音频，
     // 否则「你好小熊」会被 ASR 识别后送进 LLM。
     void this.openAsrTurn(true);
@@ -544,6 +547,7 @@ export class VoiceSession {
     this.cancelIdleTimers();
     this.stopThinkingSlow(); // 打断即停止思考慢提示
     this.generation++; // 打断即作废当前轮，迟到结果不播报
+    this.textSubmitted = false; // 打断作废本轮提交锁
     this.abortController?.abort();
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
     if (this.answerGuardTimer) { clearTimeout(this.answerGuardTimer); this.answerGuardTimer = null; }
@@ -846,6 +850,9 @@ export class VoiceSession {
       .trim();
     // 纯标点（如「。。。。。。」被字数兜底触发）不送 LLM：直接丢弃，保持听态
     if (gen !== this.generation || !hasMeaningfulText(text)) return;
+    // 防重：VAD 静音路径可能已提交同一句，锁住则不再二次定稿
+    if (this.textSubmitted) return;
+    this.textSubmitted = true;
     this.emit('asrFinal', text);
     this.components.vad.reset?.(); // 定稿后清 VAD 缓冲，尾音不带进下一轮
     this.speechActive = false;
@@ -945,6 +952,9 @@ export class VoiceSession {
     this.streamPartial = '';
     // VAD 静音路径定稿：清掉 ASR 静默兜底定时器，防止稍后二次定稿
     if (this.asrSilenceTimer) { clearTimeout(this.asrSilenceTimer); this.asrSilenceTimer = null; }
+    // 防重：ASR 静默兜底可能已提交同一句，锁住则不再二次提交
+    if (this.textSubmitted) return;
+    this.textSubmitted = true;
     this.emit('asrFinal', text); // 显示识别到的文字
     // 定稿后清 VAD 缓冲/计时 + 复位 speechActive：本轮音频已全部提交，残留状态不该带进下一轮
     this.components.vad.reset?.();
@@ -1227,6 +1237,7 @@ export class VoiceSession {
       try { void configureAudioSession({ category: 'playAndRecord', activate: true }); } catch { /* ignore */ }
       this.setAsrState('collecting'); // 播报完回听态：不是「识别中」，是「采集中」
       this.recognizing = false; // 保险：识别在途标记必须清，否则 canPrompt() 永远 false →「还在吗」不计时
+      this.textSubmitted = false; // 回答完成回到听态：解除提交锁，准备下一句
       this.setPhase('listening');
       void this.openAsrTurn(); // 回听态开新 task（复用连接），准备下一句
       this.emit('listening');
