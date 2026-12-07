@@ -47,6 +47,7 @@
   "session": {
     "wakePromptMs": 15000,
     "wakeExitMs": 20000,
+    "echoGuardMs": 500,
     "wakeOptionsMs": [
       10000,
       15000,
@@ -122,6 +123,7 @@
     "endpointMs": 1200,
     "sensitivity": "medium",
     "maxSpeechMs": 15000,
+    "minSpeechMs": 200,
     "noiseFactor": 2,
     "thresholdFloor": 30
   },

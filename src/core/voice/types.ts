@@ -179,6 +179,8 @@ export interface VoiceSessionConfig {
   wakePromptMs: number;
   /** 唤醒后无输入：问过「还在吗」后再等多少毫秒自动退下 */
   wakeExitMs: number;
+  /** 播报结束后的回声静默窗（毫秒）：期间不喂 VAD/ASR，防尾音自问自答；越小越快接住追问 */
+  echoGuardMs: number;
 }
 
 export const DEFAULT_SESSION_CONFIG: VoiceSessionConfig = {
@@ -191,6 +193,7 @@ export const DEFAULT_SESSION_CONFIG: VoiceSessionConfig = {
   splitSentences: true,
   wakePromptMs: 5000,
   wakeExitMs: 6000,
+  echoGuardMs: 500,
 };
 
 export interface VoiceComponents {

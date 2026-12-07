@@ -20,7 +20,7 @@ import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
 import { isAutoExitEnabled, setAutoExitEnabled, onAutoExitChange } from '../core/autoExitConfig';
 import {
   getVadConfig, setVadConfig, onVadConfigChange, useVadConfig,
-  VAD_SENSITIVITY_OPTIONS,
+  VAD_SENSITIVITY_OPTIONS, VAD_MIN_SPEECH_OPTIONS,
 } from '../core/vadConfig';
 
 interface Props {
@@ -483,6 +483,18 @@ export function SettingsSheet({ visible, onClose }: Props) {
                   style={[styles.chip, selectedChip(vad.sensitivity === sens)]}>
                   <Text style={[styles.chipText, { ...chipText(vad.sensitivity === sens), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
                     {sens === 'low' ? t('settings.sensLow') : sens === 'medium' ? t('settings.sensMedium') : t('settings.sensHigh')}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.vadMinSpeech')} hint={t('settings.vadMinSpeechHint')}>
+            <View style={styles.chips}>
+              {VAD_MIN_SPEECH_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setVadConfig({ minSpeechMs: ms }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(vad.minSpeechMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(vad.minSpeechMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {ms === 0 ? t('settings.vadMinSpeechOff') : `${ms}${t('settings.vadMinSpeechUnit')}`}
                   </Text>
                 </TouchableOpacity>
               ))}

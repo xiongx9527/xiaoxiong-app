@@ -1,6 +1,8 @@
 /**
- * 复测 open_link 确认弹窗次数：
- * LLM 重试 / 下一轮重复调用时，确认框只弹一次（工具层防重入兜底）。
+ * open_link 确认弹窗：
+ * - 工具秒回不阻塞 LLM（避免 12s 超时），弹框仅提示、不等待用户点击
+ * - LLM 重复调用只弹一次框
+ * - 点「打开」才真正 emit 链接给 App WebView
  */
 const mockAlert = jest.fn((..._args: unknown[]) => undefined);
 jest.mock('react-native', () => ({
@@ -18,53 +20,42 @@ function buttons(): Array<{ text: string; onPress: () => void }> {
   return calls[calls.length - 1][2] as Array<{ text: string; onPress: () => void }>;
 }
 
-describe('open_link 确认弹窗次数', () => {
+describe('open_link 确认弹窗', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     resetOpenLinkDialog();
     setOpenLinkEmitter(() => {});
   });
 
+  it('工具秒回请求提示，不等待用户点击', async () => {
+    const tool = createOpenLinkTool();
+    expect(await tool.call({ url: 'https://example.com/a' })).toBe('tool.openLinkRequested');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+    // 没点按钮，Promise 也已 resolve（不阻塞 LLM）
+  });
+
   it('同一轮连续调用两次：只弹一次框，第二次返回处理中', async () => {
     const tool = createOpenLinkTool();
-    const first = tool.call({ url: 'https://example.com/a' });
-    expect(mockAlert).toHaveBeenCalledTimes(1);
-
+    await tool.call({ url: 'https://example.com/a' });
     const second = await tool.call({ url: 'https://example.com/a' });
     expect(second).toBe('tool.openLinkInProgress');
     expect(mockAlert).toHaveBeenCalledTimes(1); // 关键：没有第二次弹框
-
-    buttons()[1].onPress(); // 同意
-    expect(await first).toBe('tool.openLinkOpened');
   });
 
-  it('点同意后锁清除，下一次可重新弹框，且链接正确 emit', async () => {
+  it('点「打开」才 emit 链接；取消不 emit，且都能重新弹框', async () => {
     const emit = jest.fn();
     setOpenLinkEmitter(emit);
     const tool = createOpenLinkTool();
 
-    const p = tool.call({ url: 'https://example.com/b' });
-    buttons()[1].onPress();
-    expect(await p).toBe('tool.openLinkOpened');
+    await tool.call({ url: 'https://example.com/b' });
+    expect(emit).not.toHaveBeenCalled(); // 没点之前不打开
+    buttons()[1].onPress(); // 打开
     expect(emit).toHaveBeenCalledWith('https://example.com/b');
 
-    tool.call({ url: 'https://example.com/c' });
+    await tool.call({ url: 'https://example.com/c' });
     expect(mockAlert).toHaveBeenCalledTimes(2);
     buttons()[0].onPress(); // 取消
-    await Promise.resolve();
-  });
-
-  it('点取消后锁清除，可重新弹框', async () => {
-    const tool = createOpenLinkTool();
-
-    const p = tool.call({ url: 'https://example.com/d' });
-    buttons()[0].onPress();
-    expect(await p).toBe('tool.openLinkCancel');
-
-    tool.call({ url: 'https://example.com/e' });
-    expect(mockAlert).toHaveBeenCalledTimes(2);
-    buttons()[0].onPress();
-    await Promise.resolve();
+    expect(emit).toHaveBeenCalledTimes(1); // 取消不新增
   });
 
   it('非法 URL 不弹框', async () => {

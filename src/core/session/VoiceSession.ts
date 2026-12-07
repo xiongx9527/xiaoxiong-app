@@ -47,9 +47,6 @@ export function getLastSpokenText(): string { return lastSpokenText; }
 import { hasMeaningfulText } from './textFilter';
 export { hasMeaningfulText } from './textFilter';
 
-/** 播报结束后的回声静默窗：TTS 尾音+扬声器残留需要时间消散，期间不喂 VAD/ASR */
-const ECHO_GUARD_MS = 1500;
-
 export class VoiceSession {
   readonly id: string;
   private phase: Phase = 'preparing';
@@ -553,9 +550,9 @@ export class VoiceSession {
     // KWS 打断：取消未定稿的累加计时，清空草稿，避免打断后冒出旧 LLM 调用
     this.answeringActive = false;
     this.paused = false;
-    // 打断后播报尾音还在麦克风里：设 1.5s 静默窗，期间 KWS 仍可唤醒，
+    // 打断后播报尾音还在麦克风里：设可配置静默窗（默认 0.5s），期间 KWS 仍可唤醒，
     // 但 ASR/VAD 暂停，避免尾音被当成新指令识别成乱码。
-    this.setDucking(true, ECHO_GUARD_MS);
+    this.setDucking(true, this.config.echoGuardMs);
     this.components.vad.setBargeInMode?.(false);
     this.cancelAsrReconnect();
     this.streamingAsr?.abortTurn(); // 作废在途 task，不关连接（下一轮复用）
@@ -1197,9 +1194,9 @@ export class VoiceSession {
     this.answeringActive = false; // 回答流程结束，之后才允许「还在吗/退下」
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
     // 播报结束时尾音仍在空气中：延长静默窗 + 延迟清除比对基准，避免把自己的声音识别成用户指令
-    this.setDucking(true, ECHO_GUARD_MS);
+    this.setDucking(true, this.config.echoGuardMs);
     if (this.echoClearTimer) clearTimeout(this.echoClearTimer);
-    this.echoClearTimer = setTimeout(() => { this.currentReply = ''; this.echoClearTimer = null; }, ECHO_GUARD_MS);
+    this.echoClearTimer = setTimeout(() => { this.currentReply = ''; this.echoClearTimer = null; }, this.config.echoGuardMs);
     this.stopThinkingSlow(); // 播报真正结束，停止累加的「思考中」慢提示
     this.components.vad.setBargeInMode?.(false); // 退出插话模式，恢复常规 VAD 灵敏度
     this.paused = false;

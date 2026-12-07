@@ -14,11 +14,13 @@ import type { DataReportPayload, DataListPayload } from '../core/voice/types';
 
 interface Props {
   currentSessionId: string;
+  /** 一轮完成时递增，触发重新加载当前会话 */
+  refreshTick?: number;
 }
 
 type MediaPayload = { type: 'report'; payload: DataReportPayload } | { type: 'list'; payload: DataListPayload };
 
-export function HistoryDrawer({ currentSessionId }: Props) {
+export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
   const { tokens: c } = useTheme();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   const isPortrait = winHeight > winWidth;
@@ -51,7 +53,11 @@ export function HistoryDrawer({ currentSessionId }: Props) {
       if (filterSession) void sqlite.getHistory(filterSession, 100).then(setMessages);
       else void sqlite.getRecentHistory(historyDays, 200).then(setMessages);
     }
-  }, [allSessions, currentSessionId, filterSession, historyDays]);
+  }, [allSessions, currentSessionId, filterSession, historyDays, refreshTick]);
+  // 当前会话视图也能看到会话标题更新（会话列表始终刷新，便于切「所有」时是最新的）
+  useEffect(() => {
+    void sqlite.listSessions(50).then(setSessions);
+  }, [refreshTick]);
 
   const pickSession = (sid: string) => {
     setFilterSession(sid);
@@ -79,7 +85,6 @@ export function HistoryDrawer({ currentSessionId }: Props) {
     <View style={[styles.root, { width: drawerW, height: drawerH, backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
       <TouchableOpacity onPress={() => setCollapsed(true)} style={[styles.head, { borderBottomColor: c.cardBorder }]}>
         <Text style={[styles.title, { color: c.accent }]} numberOfLines={1}>{t('history.title')}</Text>
-        <Text style={{ color: c.textDim, fontSize: 12 }}>▾</Text>
       </TouchableOpacity>
       <>
           {/* 范围切换：当前会话 / 所有会话 */}
@@ -128,10 +133,8 @@ export function HistoryDrawer({ currentSessionId }: Props) {
               return (
                 <View key={i} style={[styles.msg, m.role === 'user' ? styles.userMsg : styles.assistantMsg]}>
                   <View style={styles.msgHead}>
-                    <Text style={[styles.msgRole, {
-                      color: mediaKind === 'timeout' ? c.warning : (m.role === 'user' ? c.accent : c.accent2),
-                    }]}>
-                      {mediaKind === 'timeout' ? t('history.timeout') : (m.role === 'user' ? t('history.me') : t('history.bot'))}
+                    <Text style={[styles.msgRole, { color: m.role === 'user' ? c.accent : c.accent2 }]}>
+                      {m.role === 'user' ? t('history.me') : t('history.bot')}
                     </Text>
                     <Text style={[styles.msgTime, { color: c.textDim }]}>
                       {new Date(m.created_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}

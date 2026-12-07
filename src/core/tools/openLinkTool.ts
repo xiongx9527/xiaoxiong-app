@@ -26,24 +26,24 @@ export function createOpenLinkTool() {
     call: async (args: { url: unknown }): Promise<string> => {
       const url = typeof args.url === 'string' ? args.url.trim() : '';
       if (!HTTP_URL.test(url)) return t('tool.openLinkBadFormat');
-      // 防重复：LLM 下一轮又调一次时只回提示，不弹第二个框（ agent 层也会在 TOOL_RESULT_END 后停）
+      // 防重复：LLM 下一轮又调一次时只回提示，不弹第二个框（agent 层也会在 TOOL_RESULT_END 后停）
       if (dialogShown) return t('tool.openLinkInProgress');
       dialogShown = true;
-      // 弹确认框：LLM 反问后用户同意才打开（工具秒回不阻塞 LLM，确认框仅提示）
-      return new Promise<string>((resolve) => {
-        Alert.alert(
-          t('tool.openLinkConfirmTitle'),
-          t('tool.openLinkConfirmMessage'),
-          [
-            { text: t('tool.openLinkCancel'), style: 'cancel', onPress: () => { dialogShown = false; resolve(t('tool.openLinkCancel')); } },
-            {
-              text: t('tool.openLinkAgree'),
-              onPress: () => { dialogShown = false; emitter?.(url); resolve(t('tool.openLinkOpened')); },
-            },
-          ],
-          { cancelable: true, onDismiss: () => { dialogShown = false; resolve(t('tool.openLinkCancel')); } },
-        );
-      });
+      // 弹框但不等待：避免工具卡在确认框上触发 LLM 12s 超时。
+      // 点「打开」时才真正打开 WebView；工具立即返回提示给 LLM，由客户端直接回复。
+      Alert.alert(
+        t('tool.openLinkConfirmTitle'),
+        t('tool.openLinkConfirmMessage'),
+        [
+          { text: t('tool.openLinkCancel'), style: 'cancel', onPress: () => { dialogShown = false; } },
+          {
+            text: t('tool.openLinkAgree'),
+            onPress: () => { dialogShown = false; emitter?.(url); },
+          },
+        ],
+        { cancelable: true, onDismiss: () => { dialogShown = false; } },
+      );
+      return t('tool.openLinkRequested');
     },
   };
 }

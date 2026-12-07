@@ -217,8 +217,8 @@ export function createRnAiHandler(): AiHandler | null {
     }
     if (openLinkTriggered) {
       void stream.return?.(undefined as never).catch(() => {});
-      // 确认框已答完、链接已打开：客户端直接回一句，不再让 LLM 生成（否则会再弹一次确认框）
-      const hint = t('tool.openLinkOpened');
+      // 工具已秒回并弹框：客户端直接回一句提示，不再让 LLM 生成（否则会再弹一次确认框）
+      const hint = t('tool.openLinkRequested');
       ctx.emit({ type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: hint });
       ctx.onSentence?.(hint);
       return hint;

@@ -4,9 +4,10 @@
  */
 
 import type { IVad } from '../types';
-import { getVadThresholdParams } from '../../vadConfig';
+import { getVadConfig, getVadThresholdParams } from '../../vadConfig';
+import { PCM_SAMPLE_RATE } from '../constants';
 
-let vadStats = { maxRms: 0, voiced: 0, chunks: 0, submitted: 0 };
+let vadStats = { maxRms: 0, voiced: 0, chunks: 0, submitted: 0, droppedShort: 0 };
 export function getVadStats(): typeof vadStats { return { ...vadStats }; }
 /** 调试：当前 VAD 内部状态 */
 let vadDebug = { isVoiced: false, bufferFrames: 0, silenceMs: 0, voicedMs: 0, noiseFloor: 0, startThreshold: 0 };
@@ -33,6 +34,7 @@ export class SileroVad implements IVad {
   private voiced = false;
   private silenceMs = 0; // 连续静音累计时长
   private voicedMs = 0;  // 本句累积说话时长（含中间停顿，超时强制提交）
+  private segmentVoicedMs = 0; // 本定稿段的实际说话时长（不含尾随静音），用于最短语音段过滤
   private noiseFloor = 0; // 自适应噪声基线（环境底噪）
   private voiceFrames = 0; // 连续超阈值帧数（确认语音开始）
   private bargeInMode = false; // 插话模式：播报期间提高阈值，过滤 TTS 残留回声
@@ -66,6 +68,7 @@ export class SileroVad implements IVad {
     this.voiced = false;
     this.silenceMs = 0;
     this.voicedMs = 0;
+    this.segmentVoicedMs = 0;
     this.voiceFrames = 0;
   }
 
@@ -75,6 +78,7 @@ export class SileroVad implements IVad {
     this.clearSegments();
     this.voiced = false;
     this.silenceMs = 0;
+    this.segmentVoicedMs = 0;
     this.voiceFrames = 0;
     this.noiseFloor = 0;
     // 真实实现（版本差异集中在这里）：
@@ -113,7 +117,7 @@ export class SileroVad implements IVad {
     if (rms > vadStats.maxRms) vadStats.maxRms = Math.round(rms);
     if (isVoiced) vadStats.voiced++;
 
-    const chunkMs = (pcm.length / 16000) * 1000; // 本块时长
+    const chunkMs = (pcm.length / PCM_SAMPLE_RATE) * 1000; // 本块时长
     if (isVoiced) {
       // 停顿切断后又开口：立即接回暂存段并取消定稿 timer，不等 3 帧确认。
       // 否则 mergeTimer（600ms 切后仅剩 400ms）先 finalize，把"各班各科"这类后半句截掉。
@@ -130,6 +134,7 @@ export class SileroVad implements IVad {
       if (this.voiced) this.silenceMs = 0;
       else this.silenceMs += chunkMs; // 未确认：按静音累加，让积压段尽快提交
       this.voicedMs += chunkMs;
+      this.segmentVoicedMs += chunkMs;
       this.voiceFrames++;
       // 插话模式需 5 帧（500ms）确认，避免 TTS 尾音/残留回声误触发
       const confirmFrames = this.bargeInMode ? 5 : 3;
@@ -219,6 +224,17 @@ export class SileroVad implements IVad {
     this.pendingSegment = [];
     this.silenceMs = 0;
     const total = seg.reduce((n, b) => n + b.length, 0);
+    // 极短段多是环境杂音/呼吸被误触发，ASR 会识别成「嗯/我」等碎片。
+    // 用实际说话时长（不含尾随静音）判断；不足配置阈值就丢弃、不送 ASR。
+    // 仍发空段复位上层 speechActive，避免卡住。
+    const minSpeechMs = getVadConfig().minSpeechMs;
+    const spokenMs = this.segmentVoicedMs;
+    this.segmentVoicedMs = 0;
+    if (minSpeechMs > 0 && spokenMs < minSpeechMs) {
+      vadStats.droppedShort++;
+      this.endCb?.(new Int16Array(0));
+      return;
+    }
     const merged = new Int16Array(total);
     let off = 0;
     for (const b of seg) { merged.set(b, off); off += b.length; }

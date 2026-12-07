@@ -83,6 +83,7 @@ function App() {
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   const [reportCollapsed, setReportCollapsed] = useState(false);
   const [listCollapsed, setListCollapsed] = useState(false);
+  const [historyTick, setHistoryTick] = useState(0); // 一轮完成 → +1，通知历史侧栏刷新当前会话
   const [linkUrl, setLinkUrl] = useState<string | null>(null); // 系统工具 open_link：用户确认后打开的 WebView 链接
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
@@ -132,7 +133,7 @@ function App() {
       setDiag([
         `PHASE:${phase}`,
         `mic:${mic.chunks} kws:${kws.calls}/${kws.detects} last:${kwsAge}s`,
-        `vad:${vad.maxRms}/${vad.voiced}/${vad.submitted} buf:${vd.bufferFrames} sil:${vd.silenceMs}`,
+        `vad:${vad.maxRms}/${vad.voiced}/${vad.submitted} drop:${vad.droppedShort} buf:${vd.bufferFrames} sil:${vd.silenceMs}`,
         `conn asr:${asrConn ? 'ON' : 'OFF'}${asrDown ? '(DOWN)' : ''} tts:${getTtsConnState()}`,
         `flow:${flow?.phase} ans:${flow?.answeringActive ? 'Y' : 'N'} asr:${asr}`,
         `ASR seg:${ad?.segLen ?? 0} fed:${ad?.fed ?? 0} fin:${ad?.finishes ?? 0}`,
@@ -227,6 +228,8 @@ function App() {
       // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
       // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
       if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening' || e.type === 'llmStart' || e.type === 'llmDelta' || e.type === 'ttsStart') { setRecognizing(false); setPartialActive(false); }
+      // 一轮完成（成功/失败都经 answerDone）→ 通知历史侧栏刷新当前会话
+      if (e.type === 'answerDone') setHistoryTick(v => v + 1);
       // 识别子状态即时同步（事件驱动，不等 500ms 轮询），图标/文字同步显示
       if (e.type === 'asrStateChange') {
         // 识别中：即使 speechStart 没到（短句），也保证光球进识别态
@@ -421,6 +424,8 @@ function App() {
         // 回答/播报结束也要清识别中：播报期插话/回声残留的 recognizing 不能带到下一轮
       // listening（唤醒/回听态）也要清：播「我在」后是采集中，不能残留上一轮的识别中
       if (e.type === 'asrFinal' || e.type === 'error' || e.type === 'bargeIn' || e.type === 'ttsEnd' || e.type === 'answerDone' || e.type === 'listening' || e.type === 'llmStart' || e.type === 'llmDelta' || e.type === 'ttsStart') { setRecognizing(false); setPartialActive(false); }
+      // 一轮完成（成功/失败都经 answerDone）→ 通知历史侧栏刷新当前会话
+      if (e.type === 'answerDone') setHistoryTick(v => v + 1);
       // 识别子状态即时同步（事件驱动，不等 500ms 轮询），图标/文字同步显示
       if (e.type === 'asrStateChange') {
         // 识别中：即使 speechStart 没到（短句），也保证光球进识别态
@@ -560,7 +565,7 @@ function App() {
       {/* 历史对话侧栏：默认左侧常驻，设置页可开关 */}
       {historyVisible && built.current ? (
         <View style={styles.historyDock} pointerEvents="box-none">
-          <HistoryDrawer currentSessionId={built.current.session.id} />
+          <HistoryDrawer currentSessionId={built.current.session.id} refreshTick={historyTick} />
         </View>
       ) : null}
 
@@ -658,7 +663,7 @@ function App() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24, position: 'relative' },
-  historyDock: { position: 'absolute', left: 8, top: 96, zIndex: 5 },
+  historyDock: { position: 'absolute', left: 8, top: 80, zIndex: 5 },
   header: { position: 'relative', height: 44 },
   networkBanner: { position: 'absolute', left: '15%', width: '70%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
   // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60
