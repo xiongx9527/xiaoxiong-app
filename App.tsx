@@ -257,9 +257,13 @@ function App() {
         if (curPhase === 'answering' || curPhase === 'thinking') return;
         if (draftTimer.current) clearTimeout(draftTimer.current);
         // 文字出现的同时切「识别中」图标：同一事件内 setState，同一帧渲染，图标和文字绝不脱节
+        // 单字草稿（如 ASR 把静音识别成「嗯。」）闪现很烦人：去标点后至少 2 字符才显示
+        const draft = (e.text ?? '').trim();
+        const clean = draft.replace(/[\s，,。！？!?、；;：:.,~～…\-—]/g, '');
+        if ([...clean].length < 2) return;
         setPartialActive(true);
         setRecognizing(true);
-        setAsrDraft(e.text ?? '');
+        setAsrDraft(draft);
       }
       if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
         // 已定稿的文字不能被这些辅助事件清掉（否则 LLM 吐字前识别文字就消失了）；
@@ -445,9 +449,12 @@ function App() {
           const curPhase = built.current?.session.currentPhase;
           if (curPhase === 'answering' || curPhase === 'thinking') return;
           if (draftTimer.current) clearTimeout(draftTimer.current);
+          const draft = (e.text ?? '').trim();
+          const clean = draft.replace(/[\s，,。！？!?、；;：:.,~～…\-—]/g, '');
+          if ([...clean].length < 2) return;
           setPartialActive(true);
           setRecognizing(true);
-          setAsrDraft(e.text ?? '');
+          setAsrDraft(draft);
         }
         if (e.type === 'bargeIn' || e.type === 'error' || e.type === 'ready') {
           if (!asrFinalizedRef.current) {
