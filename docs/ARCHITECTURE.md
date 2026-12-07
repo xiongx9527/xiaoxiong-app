@@ -1,68 +1,74 @@
 # 架构设计
 
-## 职责边界（nodejs-mobile 全包编排）
+## 概览
+
+App 是 **React Native 单 JS 上下文**：没有嵌入式 Node.js 网关，也没有跨线程 IPC。AI 编排、工具 / MCP / Skill 调用、持久化全部在 RN 侧完成，只有原生音频能力通过适配层访问。
 
 ```
-RN 主线程（原生能力 + UI）
-  记忆体：麦克风 PCM 采集、KWS/VAD（本地原生推理）、TTS 播放、UI、音频会话
-  IPC channel ↓ ↑
-嵌入式 Node.js 网关（nodejs-mobile 独立 JS 线程）
-  纯 JS/TS 业务编排：AgentScope Agent + MCP + 本地/远程 Skill + 工具 + 远程 API + SQLite
+RN 主线程（唯一 JS 上下文）
+  ├─ UI                    App.tsx / VoiceOrb / SettingsSheet / HistoryDrawer / DataReportPanel
+  ├─ VoiceSession          会话状态机：音频编排 + 事件分发（唯一阶段权威）
+  ├─ RnAiHandler           AgentScope Agent + RnChatModel + Toolkit
+  ├─ tools / auth         本地工具、MCP 工具、远程 Skill、OAuth
+  └─ sqliteBridge         expo-sqlite 持久化
+原生适配层
+  src/core/voice/adapters  KWS / VAD / ASR / TTS
+  src/core/audio           麦克风采集、音频会话、播放器
 ```
 
-**原则**：
-- 原生能力（KWS/VAD/ASR/TTS 推理、麦克风、播放、音频会话）→ RN 侧 `src/core/voice/adapters`
-- 远程 API（LLM/ASR/TTS 云调用）、MCP、Skill/工具编排、持久化 → 网关 `nodejs-assets/nodejs-project`
-- 两侧通过 IPC 消息通信，不共享内存，消息必须可序列化
+## 分层目录
+
+```
+src/core/
+├── ai/          RnAiHandler（Agent 编排）、RnChatModel（XHR 直连 LLM）
+├── session/     VoiceSession 状态机、idleExit、textFilter、wakeConfig
+├── tools/       local toolkit、MCP client/transport、远程 Skill、dataReport/dataList/openLink
+├── auth/        OAuth PKCE 授权与令牌
+├── voice/       adapters（KWS/VAD/ASR/TTS）、types、modelPaths
+├── audio/       micStream、audioSession、playerSetup、sootheSounds、aec3
+├── storage/     sqliteBridge（expo-sqlite）
+├── report/      chartModel（报表数据模型，纯函数）
+├── factory.ts   按配置组装组件
+└── i18n/        中英文文案
+```
+
+历史说明：早期尝试过 `nodejs-mobile-react-native` 嵌入式网关（IPC + Node 侧 AgentScope/SQLite）。该方案已移除——原生集成重、与新版 RN 兼容性差，且 RN 侧已能直接用 AgentScope。相关目录 `nodejs-assets/` 和文档 `NODEJS_MOBILE.md` 均已删除，不要再加回。
 
 ## 完整闭环（边生成边合成）
 
 ```
-[KWS 唤醒] → [VAD 切段] → [ASR]
-                            ↓ 文本经 IPC ai.request
-                   网关 AgentScope Agent
+[KWS 唤醒] → [VAD 切段] → [ASR 识别]
+                            ↓ 文本
+                   RnAiHandler / Agent.replyStream()
                             │ 流式 token
-                            ├─ ai.token → RN 更新 UI
-                            └─ ai.sentence（网关按句切分）→ RN 立即调原生 TTS 合成播放
+                            ├─ 按句回调 onSentence → 立即 TTS 合成播放
+                            └─ 工具调用（Toolkit）→ 报表/列表/打开链接/OAuth
                             ↓
-                   [TTS 播报] → 结束 → 回到待唤醒；播报中说话 → barge-in
+                   [TTS 播报] → 结束 → 回听态；播报中说话 → 插话入队
 ```
 
-**关键：切句在网关**（与 LLM 生成紧耦合），**合成/播放在 RN**（原生 TTS）。网关每生成一句就发 `ai.sentence`,RN 收到即播,无需攒完整回复——这就是"边生成边合成/播报"。
+切句在 RN 侧（`splitEndSentences`），与 LLM 生成紧耦合；合成/播报在原生侧。每生成一句就播，无需攒完整回复。
 
-**IPC 频率优化（性能优先）**：
-- 默认**按句订阅**：网关只发 `ai.sentence`（每句一条,频率低）；`ai.token`（逐字）默认不发,RN 也忽略。
-- 逐字消息**按需开启**：配置 `streamTokens: true` 时,网关额外发 `ai.token`,RN 用于逐字动画/调试。500 字回复从 500 条消息降为几句,显著降低 IPC 开销。
+## AI 编排（src/core/ai）
 
-## 远程 API 的性能约束
+- `RnAiHandler`：用 AgentScope 真正的 `Agent.replyStream()`，系统提示 + 多轮 context + `Toolkit`（本地工具 + MCP 工具）都由 Agent 管理；收到 `TEXT_BLOCK_DELTA` 增量文本，按句回调 `onSentence`。
+- `RnChatModel`：继承 AgentScope `ChatModelBase`，用 XHR 直连 LLM API，绕开 SDK 自带的 openai / ReadableStream 依赖（RN 不支持）。超时/中断时从 `responseText` 和行缓冲抢救未解析数据，避免丢字。
+- Skill 渐进披露：启动时预热远程清单（`skill://` MCP resources，REST 回退），按用户问题匹配后才拉正文注入 systemPrompt；`resources/list_changed` 时清缓存。
 
-远程 TTS 音频**不通过 IPC 回传 base64**（消息体积 ×1.33、跨线程拷贝、内存峰值高、低端 Android OOM 风险）。网关 `apiService.ttsSynthesize` 返回：
-- `kind:'url'`：服务端音频 URL,RN 直接 HTTP 流式播放（推荐,首响低）
-- `kind:'file'`：写共享目录,IPC 只传路径（零拷贝、可离线）
-- `kind:'base64'`：兜底短音频（限长,避免大消息）
+## 工具、MCP 与 Skill
 
-IPC 只传几十字节的路径/URL,序列化开销可忽略;音频数据走 HTTP/文件,不占 IPC 带宽。
+- 本地工具（`src/core/tools/index.ts` 的 `createLocalToolkit`）：定位、时间、`show_data_report`、`show_data_list`、`open_link`、`read_skill`、OAuth 登录。
+- 远程 MCP 工具：`mcpTool.ts` / `mcpTransport.ts` 支持 SSE 与 Streamable HTTP，工具以 `mcp__` 前缀注册进 Toolkit。
+- `show_data_report`：LLM 传 columns/rows/chartType，客户端 emit `dataReport`，`DataReportPanel` 在光球下方渲染 column/bar/line 自绘图表。
+- `show_data_list`：好价等侧边列表，条目可打开/复制链接，title 由 skill 动态传入。
+- `open_link`：LLM 反问确认、用户同意后才 App 内 WebView 打开。
 
-## 分层
+## 语音链路
 
-### RN 侧（只有原生能力 + UI + IPC）
-```
-src/core/voice/adapters/   KWS/VAD/ASR(本地) + GatewayTts(远程TTS桥接，URI回播放)
-src/core/session/          VoiceSession 状态机（音频编排 + IPC 收发）
-src/core/nodejs/           IPC runtime + NodeJsAiHandler（文本↔网关桥接，唯一通信桥）
-src/ui/                    VoiceOrb / ChatCards / SettingsSheet / 主题
-```
-> RN 侧不再有 ai/ skills/ tools/ mcp/ 业务目录，也没有 llmAdapters / ApiTts / ApiAsr —— 这些逻辑全在网关。
+- KWS 本地唤醒词「你好小熊」（sherpa-onnx，模型 3.3MB）；VAD 切段（Silero）；ASR / TTS 走 API 或本地模型。
+- ASR / TTS 的 WS 均为 duplex 长连接复用：新 `task_id` 连发任务，按 header 回传的 task_id 做迟到隔离；WS 失败才走 HTTP 兜底。
+- VoiceSession 的 `phase` 是唯一阶段权威：`preparing | idle | wake | listening | thinking | answering | done`；插话成功后入队，主流程空闲时出栈。
 
-### 网关侧
-```
-nodejs-assets/nodejs-project/
-  index.js       入口组装
-  controller/    IPC 协议/路由/错误封装
-  service/       aiService(AgentScope) / apiService(远程API) / mcpService / tools / skills / dbService / dbAdapter
-  orm/           Drizzle ORM：client / schema / mapper / drizzle 迁移
-```
+## 持久化
 
-## 为什么 MCP 用 AgentScope
-
-`HTTPMCPClient` 原生支持 `sse` / `streamable-http` 双协议,session 由 SDK 管理。网关 `mcpService` 额外做定时探活（`listTools`）+ 失效重连（close+connect），应对服务端重启导致 session 丢失。工具通过 `Toolkit.registerMCPClient` 注册,供 Agent function calling 使用。
+RN 侧直接用 `expo-sqlite`（`src/core/storage/sqliteBridge.ts`），数据落设备文件系统，重启/更新不丢。历史对话的报表/列表 payload 随 assistant 消息一起落库。详见 `SQLITE_PERSISTENCE.md`。

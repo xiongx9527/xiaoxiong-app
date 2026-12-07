@@ -12,7 +12,7 @@
 - **只接受 ASR / LLM / TTS 三项付费**：其余环节（唤醒、VAD、音频采集/重采样、原生桥接、模型分发、流水线编排）全部由 MIT / Apache-2.0 开源组件承担
 - **iOS / Android 双端**：React Native + 原生推理模块
 - **AI 逻辑可自定义**：Skill 路由 + function/tool calling + 可替换 AI Handler
-- **嵌入式 Node.js 编排**：`nodejs-mobile-react-native` 把 AI 逻辑/工具/Skill 放进设备内 Node.js 运行时（失败自动回退端侧）
+- **RN 侧直接编排**：AgentScope Agent 在 App 主线程运行，无嵌入式 Node.js 网关 / IPC
 - **MCP + 远程 Skill**：支持 MCP 的 SSE / Streamable HTTP 两种协议，自动发现工具；Skill 从远程清单加载
 - **AI 引擎**：AgentScope TS（`@agentscope-ai/agentscope@^0.0.15`，当前最新稳定版），流式分离正文/思考，原生 function calling
 - **国际化 + 主题设置**：中文 / English、深色 / 浅色，偏好本地持久化
@@ -35,29 +35,29 @@
 src/
 ├── config/                  # 配置（密钥从外部注入，禁止硬编码）
 ├── core/
-│   ├── ai/                  # AI Handler、ToolRegistry、SkillRouter
-│   ├── session/VoiceSession.ts  # 会话状态机 + 打断
+│   ├── ai/                  # RnAiHandler（AgentScope）、RnChatModel（XHR 直连 LLM）
+│   ├── session/             # VoiceSession 状态机 + 打断 + 空闲退下
+│   ├── tools/               # 本地工具 + MCP 客户端/传输 + 远程 Skill + OAuth
 │   ├── voice/
 │   │   ├── adapters/        # 原生/API 适配层（唯一需要随包版本调整的地方）
 │   │   ├── types.ts         # 统一接口
-│   │   ├── modelPaths.ts    # 平台模型路径 + 按句切分
+│   │   └── modelPaths.ts    # 平台模型路径 + 按句切分
+│   ├── audio/               # 麦克风、音频会话、播放器、提示音
+│   ├── storage/             # sqliteBridge（expo-sqlite 历史持久化）
+│   ├── auth/                # OAuth 授权与令牌
+│   ├── report/              # 报表数据模型（纯函数）
 │   └── factory.ts           # 按配置组装组件
 ├── i18n/                    # 国际化（zh-CN / en-US）
-├── nodejs/                  # 嵌入式 Node.js 运行时桥接 + AiHandler
-├── mcp/                     # MCP 客户端（SSE / Streamable HTTP）+ 工具桥接
-├── skills/remote.ts         # 远程 Skill 清单加载
-└── ui/                      # VoiceOrb、ChatCards、SettingsSheet、主题
-nodejs-assets/nodejs-project/# Node.js 侧入口（AI 逻辑/工具/Skill）
-gateway/                     # 嵌入式 Node.js 网关（AgentScope + 工具 + Skill + SQLite）
+└── ui/                      # VoiceOrb、SettingsSheet、HistoryDrawer、DataReportPanel
 docs/
 ├── ARCHITECTURE.md          # 架构与闭环时序
 ├── MODEL_SETUP.md           # 模型下载与路径配置
 ├── API_SETUP.md             # ASR/LLM/TTS 走 API 的配置
 ├── I18N_THEME.md            # 国际化与主题设置
-├── NODEJS_MOBILE.md         # 嵌入式网关
 ├── MCP_REMOTE_SKILL.md      # MCP/远程 Skill 与工具
+├── PLAYER_SETUP.md          # TTS 播放器与提示音
 ├── AUDIO_SESSION.md         # 音频会话（可选增强）
-└── SQLITE_PERSISTENCE.md    # SQLite（Drizzle ORM）持久化
+└── SQLITE_PERSISTENCE.md    # SQLite（expo-sqlite）持久化
 ```
 
 ## 快速开始
@@ -71,7 +71,7 @@ cd ios && bundle install && bundle exec pod install && cd ..
 npx react-native run-ios
 ```
 
-> 原生模块版本：`package.json` 中三个语音包使用 `latest`。由于这些包 API 演进较快，若与 `src/core/voice/adapters/` 中的示例注释不一致，**只改 adapters 层**，业务代码无需变动。
+> 原生模块版本：`package.json` 中 `@siteed/sherpa-onnx.rn` 使用 `latest`。由于这类包 API 演进较快，若与 `src/core/voice/adapters/` 中的示例注释不一致，**只改 adapters 层**，业务代码无需变动。
 
 ## 配置 API 模式
 
@@ -89,25 +89,22 @@ KWS 始终本地，不受此配置影响。详见 `docs/API_SETUP.md`。
 
 ## 自定义 AI 逻辑 / 工具 / Skill
 
+本地工具在 `src/core/tools/index.ts#createLocalToolkit` 注册进 AgentScope `Toolkit`：
+
 ```ts
-const { tools, skills } = buildVoiceSession();
+import { Toolkit } from '@agentscope-ai/agentscope/tool';
 
-skills.register({
-  name: 'weather',
-  description: '查天气',
-  match: t => t.includes('天气'),
-  run: async (t, { callTool }) => callTool('get_weather', { city: '北京' }),
-});
-
-tools.register({
-  name: 'get_weather',
-  description: '获取城市天气',
-  parameters: { type: 'object', properties: { city: { type: 'string' } } },
-  execute: async ({ city }) => `${city}：晴，25℃`,
+const toolkit = new Toolkit({
+  tools: [{
+    name: 'get_weather',
+    description: '获取城市天气',
+    parameters: { type: 'object', properties: { city: { type: 'string' } } },
+    execute: async ({ city }) => `${city}：晴，25℃`,
+  }],
 });
 ```
 
-或直接替换 `components.aiHandler` 为任意 `AiHandler` / `AsyncGenerator`。
+Skill 正文由服务端维护，通过 `skill://` MCP resources 暴露，客户端不硬编码规则（见 `docs/MCP_REMOTE_SKILL.md`）。AI Handler 可通过 `src/core/ai/RnAiHandler.ts` 的 `createRnAiHandler()` 替换。
 
 ## 关键工程注意点
 

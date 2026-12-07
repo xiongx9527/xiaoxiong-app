@@ -24,7 +24,7 @@ TTS 自身故障时，安抚不再依赖 TTS，走 2/3/4。
 
 1. `npm install` 后需 allow 原生包安装脚本（沙箱策略默认阻止）：
    ```bash
-   npm install-scripts approve @siteed/sherpa-onnx.rn llama.rn nodejs-mobile-react-native
+   npm install-scripts approve @siteed/sherpa-onnx.rn
    ```
 2. bare RN 项目需 `pod install`（iOS）与 Gradle 链接原生模块（Android）。
 3. 麦克风权限：KWS/VAD 需要录音权限，需在原生配置中声明。

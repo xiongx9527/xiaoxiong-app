@@ -673,7 +673,8 @@ const styles = StyleSheet.create({
   glow: { position: 'absolute', top: 0, left: 0, right: 0, height: 260, opacity: 0.9 },
   bgImageAbs: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.28 },
   bgFill: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  linkHead: { paddingHorizontal: 16, paddingTop: 40, paddingBottom: 10, borderBottomWidth: 1 },
+  // 与 DataListPanel 的 webHead 一致：顶部留 24px 避开状态栏，返回按钮不过低
+  linkHead: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 8, borderBottomWidth: 1 },
   linkWeb: { flex: 1 },
 });
 

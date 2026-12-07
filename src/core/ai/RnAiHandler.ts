@@ -150,6 +150,9 @@ export function createRnAiHandler(): AiHandler | null {
     // 确认框弹不出来）。记录 id，等 TOOL_RESULT_END（工具已执行完、框已弹）再停 agent。
     let oauthToolCallId: string | null = null;
     let oauthTriggered = false;
+    // open_link 同理：确认框弹完就停 agent，避免 LLM 下一轮重复调用、弹第二次框
+    let openLinkToolCallId: string | null = null;
+    let openLinkTriggered = false;
     while (true) {
       const { value: event, done } = await stream.next();
       if (done) {
@@ -169,10 +172,17 @@ export function createRnAiHandler(): AiHandler | null {
       if (ev.type === EventType.TOOL_CALL_START && isOAuthAuthorizeTool((ev as { tool_call_name?: string }).tool_call_name)) {
         oauthToolCallId = (ev as { tool_call_id?: string }).tool_call_id ?? null;
       }
+      if (ev.type === EventType.TOOL_CALL_START && (ev as { tool_call_name?: string }).tool_call_name === 'open_link') {
+        openLinkToolCallId = (ev as { tool_call_id?: string }).tool_call_id ?? null;
+      }
       // 工具执行完成（确认框已弹出）才停 agent：避免第二轮 LLM 生成累计触发 12s 超时，
       // 也断掉 LLM 重复调工具的机会。提示语由客户端直接 emit。
       if (ev.type === EventType.TOOL_RESULT_END && oauthToolCallId && (ev as { tool_call_id?: string }).tool_call_id === oauthToolCallId) {
         oauthTriggered = true;
+        break;
+      }
+      if (ev.type === EventType.TOOL_RESULT_END && openLinkToolCallId && (ev as { tool_call_id?: string }).tool_call_id === openLinkToolCallId) {
+        openLinkTriggered = true;
         break;
       }
       // 思考链（reasoning）：仅「深度思考」开关开启时才 emit 到思考框
@@ -201,6 +211,14 @@ export function createRnAiHandler(): AiHandler | null {
       void stream.return?.(undefined as never).catch(() => {});
       // 客户端直接给用户一句提示（不依赖服务端 skill 是否写了这句）
       const hint = t('oauth.requested');
+      ctx.emit({ type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: hint });
+      ctx.onSentence?.(hint);
+      return hint;
+    }
+    if (openLinkTriggered) {
+      void stream.return?.(undefined as never).catch(() => {});
+      // 确认框已答完、链接已打开：客户端直接回一句，不再让 LLM 生成（否则会再弹一次确认框）
+      const hint = t('tool.openLinkOpened');
       ctx.emit({ type: 'llmDelta', sessionId: ctx.sessionId, timestamp: Date.now(), text: hint });
       ctx.onSentence?.(hint);
       return hint;

@@ -1,42 +1,51 @@
-# Skill 与工具（参照现有 gateway 设计）
+# Skill 与工具
 
-## AI 引擎：AgentScope TS 优先
+## AI 引擎
 
-与现有 `xiaoxiong-app/gateway` 一致，AI 编排使用 **AgentScope TS**：
+AI 编排使用 **AgentScope TS**（`@agentscope-ai/agentscope`），全部运行在 RN 侧：
 
 ```
-Agent = sysPrompt（含远程 Skill 指引）+ OpenAIChatModel + Toolkit（本地工具 + MCP 工具）
+Agent = sysPrompt（含远程 Skill 指引）+ RnChatModel + Toolkit（本地工具 + MCP 工具）
 replyStream → TEXT_BLOCK_DELTA（正文→TTS）/ THINKING_BLOCK_DELTA（思考→仅展示）
 ```
 
-Handler 优先级（`src/core/factory.ts`）：
+- `src/core/ai/RnAiHandler.ts`：每轮对话 `createLocalToolkit()` → `initRemoteMcp(toolkit, cfg)`，把本地工具和远程 MCP 工具注册进同一个 Toolkit，交给 Agent 做 function calling。
+- `src/core/ai/RnChatModel.ts`：继承 AgentScope `ChatModelBase`，用 XHR 直连 LLM API，绕开 SDK 自带的 openai / ReadableStream 依赖（RN Hermes 不支持）。
 
-1. **AgentScope TS** —— 配了 LLM API 时优先，能力最完整（原生 function calling、多轮、工具自动执行）
-2. **嵌入式 Node.js** —— 设备内 Node.js 编排（nodejs-mobile）
-3. **简单 Handler** —— 端侧/API LLM + JS 侧 Skill 路由
+没有嵌入式 Node.js 网关，也没有 `agentScopeHandler.ts` / `ToolRegistry` 这类旧抽象——早期网关方案已移除。
 
-`src/core/ai/agentScopeHandler.ts` 动态加载 AgentScope，未安装时自动降级，不阻塞 App 启动。
+## 工具来源
 
-## 四种组合
+| 来源 | 注册位置 | 执行位置 |
+| --- | --- | --- |
+| 本地工具 | `src/core/tools/index.ts#createLocalToolkit` | 设备 |
+| 系统工具 | 同上 | 设备；结果 emit 给 App 渲染 UI |
+| 远程 MCP 工具 | `initRemoteMcp` 从 `tools/list` 拉取 | MCP 网关 / 上游，前缀 `mcp__` |
+| 远程 Skill | `skill://` MCP resources（REST 回退） | 正文注入 systemPrompt，由 LLM 决定调用 |
 
-| 组合 | 定义位置 | 执行位置 | 前缀 |
-| --- | --- | --- | --- |
-| 本地 Skill | App 代码（`skills.register`） | 设备 | 无 |
-| 远程 Skill | 服务端 19529 `GET /skills` + `/skills/{name}` | 正文注入 sysPrompt | — |
-| 本地工具 | App 代码（`tools.register`）→ Toolkit | 设备 | 无 |
-| 远程 MCP 工具 | MCP 网关 `tools/list` → Toolkit | model-proxy / 上游 | `mcp__` |
+本地工具：`get_current_location`、`reverse_geocode`、`get_current_time`（`locationTool.ts` / `timeTool.ts`），可由 `config.builtins` 分别关闭。
 
-统一入口：`ToolRegistry.callTool(name, args)`。AgentScope 的 Toolkit、嵌入式 Node.js、简单 Handler 都走它。
+系统工具始终注册，不受 builtins 开关控制：
 
-## 远程 Skill：渐进披露（与现有 gateway 一致）
+| 工具 | 作用 |
+| --- | --- |
+| `show_data_report` | 问数报表：LLM 传 columns/rows/chartType，客户端在光球下方渲染自绘图表/明细表 |
+| `show_data_list` | 侧边列表（好价等）：条目可打开/复制链接，title 由 skill 动态传入 |
+| `open_link` | 通用打开链接：LLM 反问确认、用户同意后才 App 内 WebView 打开 |
+| `read_skill` | 本地意图匹配未命中时，让 LLM 自行读取远程 skill 正文 |
+| OAuth 登录工具 | 问数等场景需要授权时调用，弹确认框、授权成功自动续问 |
+
+## 远程 Skill：渐进披露
 
 ```
-GET /skills              → { skills: [{ name, description }] }（仅启用项，摘要）
-GET /skills/{name}       → { name, description, content(markdown) }
+MCP resources/list  → skill://<name>（清单：名称 + 描述，REST GET /skills 回退）
+MCP resources/read  → skill://<name>（正文 markdown，REST GET /skills/{name} 回退）
 ```
 
-- 规则**不在 App/网关硬编码**：Skill 正文由服务端维护，拉取后经 `skillsToPromptAddon()` 注入 systemPrompt，让 LLM 知道「遇到统计/报表等场景要调工具」。
-- 失败降级：任一环节失败只记日志、返回空列表，绝不影响助手其余能力；`retryCount` 次重试 + 指数退避（500ms×2^n，上限 5s）。
+- 规则**不在 App 硬编码**：Skill 正文由服务端维护，拉取后经 `skillsToPromptAddon()` 注入 systemPrompt，让 LLM 知道「遇到统计/报表等场景要调工具」。
+- 清单启动时由 `App.tsx` 调 `warmSkillCache()` 后台预热（fire-and-forget，不阻塞启动）；正文按用户问题匹配后才拉，最多等 2s。
+- 服务端推 `notifications/resources/list_changed` 时清缓存，下次对话重新拉清单。
+- 失败降级：任一环节失败只记日志、返回空列表，绝不影响助手其余能力；`retryCount` 次重试 + 指数退避。
 - 单条详情失败不影响其它 Skill。
 
 配置：
@@ -54,14 +63,14 @@ GET /skills/{name}       → { name, description, content(markdown) }
 
 ## MCP 两种传输协议
 
-`src/core/mcp/client.ts` 统一支持：
+`src/core/tools/mcpTool.ts` + `mcpTransport.ts`（`RnMcpTransport` 用 fetch + 文本解析 SSE，绕开 RN Hermes 不支持的 ReadableStream）：
 
 | 协议 | 配置 | 流程 |
 | --- | --- | --- |
 | SSE | `transport: 'sse'` | `GET /mcp/sse` → `endpoint` 事件 → POST JSON-RPC |
 | Streamable HTTP | `transport: 'streamable-http'` | `POST initialize` 取 `mcp-session-id` → 带该头 POST `tools/list` / `tools/call` |
 
-与现有 gateway 的 `mcpToolCatalog.ts` 一致：Streamable HTTP 走单端点 `/mcp/`，响应可能是 `text/event-stream`（从 `data:` 解析 JSON-RPC），握手必须从响应头拿 `mcp-session-id`，后续请求都带该头。
+Streamable HTTP 走单端点 `/mcp/`，响应可能是 `text/event-stream`（从 `data:` 解析 JSON-RPC），握手必须从响应头拿 `mcp-session-id`，后续请求都带该头。
 
 配置：
 
@@ -77,45 +86,24 @@ GET /skills/{name}       → { name, description, content(markdown) }
 }
 ```
 
-## 内置本地工具与 Skill（默认开启）
+## 调用链
 
-| 能力 | 工具名 | Skill 命中词 | 实现 |
-| --- | --- | --- | --- |
-| 定位 | `get_current_location` | 我在哪 / 附近 / 位置 / where / nearby | `src/core/tools/builtinTools.ts` |
-| 时间 | `get_current_time` | 几点 / 今天几号 / 星期几 / what time | `src/core/tools/builtinTools.ts` |
-
-- 工具在 `buildVoiceSession()` 时由 `registerBuiltinTools()` 注册到 `ToolRegistry`，AgentScope 的 Toolkit 自动获得 function calling 能力。
-- Skill 由 `registerBuiltinSkills()` 注册，关键词命中后**不经过 LLM**，直接 `callTool` 返回结果。
-- 定位需 App 注入 `locationProvider`（读最近上报位置）或 `requestLocation`（请求一次定位并等待）；未授权返回友好提示，不报错。
-- 配置 `builtins: { location: false, time: false }` 可关闭（默认都开）。
-
-## 四种能力注册示例
-
-```ts
-const { tools, skills } = buildVoiceSession();
-
-// 本地工具
-tools.register({
-  name: 'get_time', description: '当前时间', parameters: {},
-  execute: () => new Date().toISOString(),
-});
-
-// 本地 Skill（关键词命中，直接执行）
-skills.register({
-  name: 'time', description: '问时间',
-  match: t => t.includes('几点') || t.includes('时间'),
-  run: async (_t, { callTool }) => `现在是 ${await callTool('get_time', {})}`,
-});
-
-// 远程 MCP 工具 + 远程 Skill：initRemoteCapabilities 自动拉取并注册
-await initRemoteCapabilities(tools, skills);
+```
+用户输入 → RnAiHandler.replyStream()
+  ├─ 按问题匹配 skill 正文 → 注入 sysPrompt（渐进披露）
+  ├─ createLocalToolkit() → 本地/系统工具进 Toolkit
+  ├─ initRemoteMcp(toolkit) → MCP 工具进 Toolkit
+  └─ Agent.function calling → 工具执行 → 结果回填对话
+       ├─ show_data_report → App emit dataReport → 光球下方报表
+       ├─ show_data_list   → App emit dataList   → 侧边列表
+       └─ open_link        → 弹确认框 → WebView
 ```
 
 ## 失败降级
 
-`initRemoteCapabilities()` 在 App 启动时异步调用：
-- MCP 连接/发现失败 → 仅本地工具可用；
+- MCP 连接 / 发现失败 → 仅本地工具可用；
 - 远程 Skill 拉取失败 → sysPrompt 无指引段，但助手其余能力正常；
+- OAuth 未授权 → 工具秒回确认框，点授权后台执行、成功后自动续问；
 - 任一失败都不阻塞本地语音闭环。
 
-`tools.list()` / `skills.list()` 按 `source` 区分本地 / 远程能力，便于调试与管理页。
+调试面板（debug 模式）显示 `MCP:<cfg>/<phase> toolsN resN cliN sid:... err:...`，分别对应配置、阶段、工具数、资源数、客户端数、会话 id、最近错误。

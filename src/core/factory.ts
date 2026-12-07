@@ -1,11 +1,11 @@
 /**
- * 组装工厂：只组装 RN 侧原生音频组件 + 与网关的 AI 桥接。
+ * 组装工厂：组装 RN 侧原生音频组件 + AI 编排。
  *
- * 边界：
- * - RN：KWS / VAD / ASR(本地) / TTS(播放) + VoiceSession 状态机
- * - 网关(nodejs-mobile)：AgentScope / MCP / 工具 / Skill / 远程 API / SQLite
+ * - RN：KWS / VAD / ASR / TTS + VoiceSession 状态机
+ * - AI：RnAiHandler（AgentScope Agent + RnChatModel）+ Toolkit（本地工具 / MCP / Skill）
+ * - 持久化：sqliteBridge（expo-sqlite）
  *
- * 业务编排（工具/Skill/AI）已全部搬到网关，RN 侧不再持有 ToolRegistry/SkillRouter。
+ * 全部运行在 RN 单 JS 上下文，无嵌入式 Node.js 网关 / IPC。
  */
 
 import { config } from '../config';

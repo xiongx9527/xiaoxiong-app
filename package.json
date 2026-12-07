@@ -84,7 +84,6 @@
   },
   "allowScripts": {
     "@siteed/sherpa-onnx.rn@2.0.2": true,
-    "nodejs-mobile-react-native@0.8.2": true,
     "fsevents@2.3.3": true
   }
 }
