@@ -21,6 +21,7 @@ import { RnChatModel } from './RnChatModel';
 import { t, getLocale } from '../i18n';
 import { splitEndSentences } from '../voice/modelPaths';
 import { isThinkEnabled } from '../thinkConfig';
+import { getLlmConfig } from '../llmConfig';
 import { createLocalToolkit } from '../tools';
 import { initRemoteMcp, onMcpResourcesChanged } from '../tools/mcpTool';
 import { setMcpToolContext, isOAuthAuthorizeTool } from '../auth/oauthFlow';
@@ -97,7 +98,8 @@ export function createRnAiHandler(): AiHandler | null {
     const model = new RnChatModel({
       modelName: api.model,
       api,
-      timeoutMs: config.llmTimeoutMs ?? 12000,
+      // 与上层 Promise.race 用同一个超时值（设置页可配），避免底层先 abort 导致设置无效
+      timeoutMs: getLlmConfig().llmTimeoutMs,
       signal: ctx.signal,
     });
 

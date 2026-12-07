@@ -91,13 +91,13 @@ export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
           <View style={styles.scopeRow}>
             <TouchableOpacity
               onPress={() => setAllSessions(false)}
-              style={[styles.scopeBtn, !allSessions && { backgroundColor: `rgba(${c.accentRgb},0.2)`, borderColor: c.accent }]}
+              style={[styles.scopeBtn, { borderColor: allSessions ? c.border : c.accent }, !allSessions && { backgroundColor: `rgba(${c.accentRgb},0.2)` }]}
             >
               <Text style={{ color: !allSessions ? c.accent : c.textDim, fontSize: 11 }}>{t('history.current')}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => setAllSessions(true)}
-              style={[styles.scopeBtn, allSessions && { backgroundColor: `rgba(${c.accentRgb},0.2)`, borderColor: c.accent }]}
+              style={[styles.scopeBtn, { borderColor: allSessions ? c.accent : c.border }, allSessions && { backgroundColor: `rgba(${c.accentRgb},0.2)` }]}
             >
               <Text style={{ color: allSessions ? c.accent : c.textDim, fontSize: 11 }}>{t('history.all')}</Text>
             </TouchableOpacity>
@@ -109,7 +109,7 @@ export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
                 <TouchableOpacity
                   key={s.session_id}
                   onPress={() => pickSession(s.session_id)}
-                  style={[styles.sessionChip, s.session_id === activeSession && { borderColor: c.accent }]}
+                  style={[styles.sessionChip, { borderColor: s.session_id === activeSession ? c.accent : c.border }]}
                 >
                   <Text style={{ color: s.session_id === activeSession ? c.accent : c.text, fontSize: 10 }} numberOfLines={1}>
                     {s.title}
@@ -176,9 +176,9 @@ const styles = StyleSheet.create({
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10, paddingVertical: 8, borderBottomWidth: 1 },
   title: { fontSize: 13, fontWeight: '600' },
   scopeRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 8, paddingVertical: 6 },
-  scopeBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)' },
+  scopeBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6, borderWidth: 1 },
   sessionStrip: { maxHeight: 46, paddingHorizontal: 8 },
-  sessionChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', marginRight: 6, maxWidth: 120 },
+  sessionChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, marginRight: 6, maxWidth: 120 },
   body: { flexGrow: 0, maxHeight: 320, paddingHorizontal: 8, paddingVertical: 6 },
   empty: { textAlign: 'center', padding: 20, fontSize: 12 },
   msg: { padding: 8, borderRadius: 8, marginBottom: 6 },

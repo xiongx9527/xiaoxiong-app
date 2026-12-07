@@ -16,7 +16,7 @@ const K_TIMEOUT = 'app.llmTimeoutMs';
 
 /** 可选档位 */
 export const LLM_SLOW_OPTIONS = [3000, 6000, 10000, 15000];
-export const LLM_TIMEOUT_OPTIONS = [8000, 12000, 20000, 30000];
+export const LLM_TIMEOUT_OPTIONS = [15000, 30000, 45000, 60000, 75000, 90000];
 
 type Listener = () => void;
 const listeners = new Set<Listener>();
@@ -33,7 +33,7 @@ let current: LlmPromptConfig = {
   slowPromptEnabled: true,
   errorPromptEnabled: true,
   slowPromptMs: config.slowPromptMs?.llm ?? 6000,
-  llmTimeoutMs: config.llmTimeoutMs ?? 12000,
+  llmTimeoutMs: config.llmTimeoutMs ?? 45000,
 };
 let loaded = false;
 

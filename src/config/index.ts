@@ -148,7 +148,7 @@ export const config: AppConfig = {
   voicePrompts: injected.voicePrompts ?? true,
   slowPromptRepeat: injected.slowPromptRepeat ?? 2,
   slowPromptCapMs: injected.slowPromptCapMs ?? 6000,
-  llmTimeoutMs: injected.llmTimeoutMs ?? 30000,
+  llmTimeoutMs: injected.llmTimeoutMs ?? 45000,
   ttsTimeoutMs: injected.ttsTimeoutMs ?? 30000,
   asrTimeoutMs: injected.asrTimeoutMs ?? 10000,
   slowPromptMs: {

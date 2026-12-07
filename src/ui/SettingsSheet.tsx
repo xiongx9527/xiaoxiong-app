@@ -22,6 +22,10 @@ import {
   getVadConfig, setVadConfig, onVadConfigChange, useVadConfig,
   VAD_SENSITIVITY_OPTIONS, VAD_MIN_SPEECH_OPTIONS,
 } from '../core/vadConfig';
+import {
+  useLlmConfig, setLlmConfig,
+  LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
+} from '../core/llmConfig';
 
 interface Props {
   visible: boolean;
@@ -168,6 +172,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const historyDays = useHistoryDays();
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
+  const llmCfg = useLlmConfig();
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
   useEffect(() => onDebugChange(() => setDebugState(isDebug())), []);
   useEffect(() => onAutoExitChange(() => setAutoExitState(isAutoExitEnabled())), []);
@@ -499,6 +504,50 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 </TouchableOpacity>
               ))}
             </View>
+          </SettingRow>
+        </Group>
+
+        {/* 回答设置：思考慢提示 + 回答超时 */}
+        <Group {...groupProps(t('settings.groupReply'), false)}>
+          <SettingRow label={t('settings.llmSlowOn')} hint={t('settings.llmSlowOnHint')}>
+            <Switch
+              value={llmCfg.slowPromptEnabled}
+              onValueChange={on => { void setLlmConfig({ slowPromptEnabled: on }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.slowPromptEnabled ? '#fff' : tokens.textMuted}
+            />
+          </SettingRow>
+          <SettingRow label={t('settings.llmSlowMs')}>
+            <View style={styles.chips}>
+              {LLM_SLOW_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setLlmConfig({ slowPromptMs: ms }); }}
+                  style={[styles.chip, selectedChip(llmCfg.slowPromptMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(llmCfg.slowPromptMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {`${ms / 1000}s`}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.llmTimeout')}>
+            <View style={styles.chips}>
+              {LLM_TIMEOUT_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setLlmConfig({ llmTimeoutMs: ms }); }}
+                  style={[styles.chip, selectedChip(llmCfg.llmTimeoutMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(llmCfg.llmTimeoutMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {`${ms / 1000}s`}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.llmErrorOn')} hint={t('settings.llmErrorOnHint')}>
+            <Switch
+              value={llmCfg.errorPromptEnabled}
+              onValueChange={on => { void setLlmConfig({ errorPromptEnabled: on }); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={llmCfg.errorPromptEnabled ? '#fff' : tokens.textMuted}
+            />
           </SettingRow>
         </Group>
 

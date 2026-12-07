@@ -116,6 +116,8 @@ export function useTheme(): { mode: ThemeMode; tokens: ThemeTokens } {
   const [, force] = useState(0);
   useEffect(() => {
     const fn = () => setMode(currentMode);
+    // 注册前主题可能已变（如 initTheme 异步完成早于本组件挂载）：先同步一次，避免错过通知一直用默认主题
+    fn();
     listeners.add(fn);
     const offFont = onFontScaleChange(() => force(v => v + 1)); // 字体颜色变化也刷新 tokens
     return () => { listeners.delete(fn); offFont(); };
