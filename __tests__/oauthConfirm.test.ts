@@ -19,6 +19,7 @@ jest.mock('react-native', () => ({
   },
 }));
 
+jest.mock('../src/config', () => ({ APP_ENV: 'dev' }));
 jest.mock('../src/core/i18n', () => ({
   t: (key: string) => key,
   getLocale: () => 'zh',
@@ -30,7 +31,7 @@ function wrapResult(data: Record<string, unknown>): string {
   if (mockToolFormat === 'envelope') return JSON.stringify({ code: 0, data, msg: null });
   return JSON.stringify({ content: [{ text: JSON.stringify(data) }] });
 }
-const mockCallDirect = jest.fn(async (name: string) => {
+const mockCallDirect = jest.fn(async (name: string, _args?: Record<string, unknown>) => {
   if (name.includes('authorize')) {
     return wrapResult({ authorizeUrl: 'https://auth.test/login', tokenHeader: 'X-TOKEN' });
   }
@@ -43,7 +44,7 @@ const mockSetToken = jest.fn((_token: string | null) => undefined);
 const mockSetHeader = jest.fn((_header: string | null) => undefined);
 
 jest.mock('../src/core/tools/mcpTool', () => ({
-  callMcpToolDirect: (name: string) => mockCallDirect(name),
+  callMcpToolDirect: (name: string, args: Record<string, unknown>) => mockCallDirect(name, args),
   findMcpTool: (purpose: string) => mockFindTool(purpose),
   setMcpOAuthToken: (token: string | null) => mockSetToken(token),
   setMcpOAuthTokenHeader: (header: string | null) => mockSetHeader(header),
@@ -114,10 +115,15 @@ describe('requestOAuthLogin', () => {
 
     // 模拟浏览器回调（addEventListener 捕获的 handler）
     const urlHandler = mockAddEventListener.mock.calls[0][1];
-    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    urlHandler({ url: 'xiaoxiongapp-dev://oauth/callback?code=abc&state=xyz' });
     await flush(); await flush(); await flush();
     expect(mockSaveToken).toHaveBeenCalledWith('askdata', 'tok-123');
     expect(handler).toHaveBeenCalledWith('查天气', 5);
+    // 规范方案：授权地址生成与换 token 都传当前环境的 redirect_uri（OAuth 一致性）
+    const authCall = mockCallDirect.mock.calls.find(c => String(c[0]).includes('authorize'));
+    const exchCall = mockCallDirect.mock.calls.find(c => String(c[0]).includes('exchange'));
+    expect(authCall?.[1]).toEqual({ redirect_uri: 'xiaoxiongapp-dev://oauth/callback' });
+    expect(exchCall?.[1]).toEqual({ code: 'abc', redirect_uri: 'xiaoxiongapp-dev://oauth/callback' });
   });
 
   it('兼容旧格式 content[0].text：也能从顶层 access_token 取到 token', async () => {
@@ -128,7 +134,7 @@ describe('requestOAuthLogin', () => {
     buttons()[1].onPress();
     await flush(); await flush();
     const urlHandler = mockAddEventListener.mock.calls[0][1];
-    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    urlHandler({ url: 'xiaoxiongapp-dev://oauth/callback?code=abc&state=xyz' });
     await flush(); await flush(); await flush();
     expect(mockSaveToken).toHaveBeenCalledWith('askdata', 'tok-123');
     expect(handler).toHaveBeenCalledWith('查天气', 5);
@@ -143,7 +149,7 @@ describe('requestOAuthLogin', () => {
     buttons()[1].onPress();
     await flush(); await flush();
     const urlHandler = mockAddEventListener.mock.calls[0][1];
-    urlHandler({ url: 'xiaoxiongapp://oauth/callback?code=abc&state=xyz' });
+    urlHandler({ url: 'xiaoxiongapp-dev://oauth/callback?code=abc&state=xyz' });
     await flush(); await flush(); await flush();
     expect(mockSaveToken).not.toHaveBeenCalled();
     expect(handler).not.toHaveBeenCalled();

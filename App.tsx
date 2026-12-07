@@ -32,6 +32,7 @@ import { loadThink } from './src/core/thinkConfig';
 import { loadBargeInConfig } from './src/core/bargeInConfig';
 import { loadAutoExitConfig } from './src/core/autoExitConfig';
 import { loadLlmConfig } from './src/core/llmConfig';
+import { loadMcpConfig } from './src/core/mcpConfig';
 import { startNetworkMonitor, stopNetworkMonitor, onNetworkChange, getNetworkQuality, getNetworkInfo, type NetworkQuality } from './src/core/networkMonitor';
 import { loadVoices } from './src/core/voiceConfig';
 import { loadVadConfig } from './src/core/vadConfig';
@@ -178,6 +179,7 @@ function App() {
     void loadBargeInConfig().catch(() => undefined); // 加载插话开关
     void loadAutoExitConfig().catch(() => undefined); // 加载自动退下开关
     void loadLlmConfig().catch(() => undefined); // 加载 LLM 提示配置
+    void loadMcpConfig().catch(() => undefined); // 加载 MCP 端点配置
     void loadVoices().catch(() => undefined); // 加载系统 TTS 音色
     void loadVadConfig().catch(() => undefined); // 加载 VAD 配置
     const off = onLocaleChange(() => {

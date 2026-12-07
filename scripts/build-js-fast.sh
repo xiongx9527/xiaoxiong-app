@@ -24,15 +24,56 @@ cp "$BUNDLE_DIR/main.jsbundle" "$TMP/$SCHEME.app/main.jsbundle"
 if [ -d "$BUNDLE_DIR/assets" ]; then
   cp -a "$BUNDLE_DIR/assets/." "$TMP/$SCHEME.app/" 2>/dev/null || true
 fi
+# 按 APP_ENV 覆盖 bundle id（默认 dev），与完整构建/config:sync 行为一致。
+# 归档里的 .app 是 pro 的，快构只换 JS，不跑 config:sync，这里补上 plist 覆盖。
+APP_ENV="${APP_ENV:-dev}"
+read -r TARGET_BUNDLE_ID TARGET_DISPLAY_NAME TARGET_SCHEME < <(APP_ENV="$APP_ENV" python3 -c '
+import json, os
+c = json.load(open("app.config.json"))
+e = os.environ["APP_ENV"]
+env = c.get("environments", {}).get(e, {})
+scheme = {"dev": "xiaoxiongapp-dev", "test": "xiaoxiongapp-test"}.get(e, "xiaoxiongapp")
+print(env.get("appId") or c.get("appId", ""), env.get("displayName") or c.get("displayName", ""), scheme)
+')
+if [[ -n "$TARGET_BUNDLE_ID" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $TARGET_BUNDLE_ID" "$TMP/$SCHEME.app/Info.plist"
+  echo "    bundle id -> $TARGET_BUNDLE_ID ($APP_ENV)"
+fi
+if [[ -n "$TARGET_DISPLAY_NAME" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $TARGET_DISPLAY_NAME" "$TMP/$SCHEME.app/Info.plist"
+  echo "    display name -> $TARGET_DISPLAY_NAME"
+fi
+# OAuth 回调 scheme 按环境隔离：每个 App 只注册自己那一个，避免三环境共存时回调串台
+/usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLName $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleURLTypes:0:CFBundleURLSchemes:0 $TARGET_SCHEME" "$TMP/$SCHEME.app/Info.plist"
+echo "    oauth scheme -> $TARGET_SCHEME"
+# 同步 app.json 的 env 字段：JS 层 APP_ENV 从它读取，决定 redirect_uri 用哪个 scheme
+python3 - "$APP_ENV" <<'PYEOF'
+import json, sys
+p = 'app.json'
+d = json.load(open(p))
+d['env'] = sys.argv[1]
+open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
+PYEOF
 
 echo "==> [3/4] 重新签名"
 IDENTITY="${IOS_SIGN_IDENTITY:-Apple Development: 348953327@qq.com (MTRVN85Z2Q)}"
 TEAM="${IOS_TEAM_ID:-Z2T699MM6K}"
-BUNDLE_ID="$(python3 -c 'import json;print(json.load(open("app.config.json"))["appId"])')"
 # framework 保持原签名（archive 里已正确签名，不要 --deep 重复签）
-# 仅重新签名主可执行，导出原 entitlements 保持权限一致
+# 仅重新签名主可执行。用 python 生成干净的 entitlements，application-identifier 显式带新 bundle id。
 ENTITLES="$ROOT/build/ios/fast-entitlements.plist"
-codesign -d --entitlements ":$ENTITLES" "$APP" 2>/dev/null || true
+python3 - "$ENTITLES" "$TEAM" "${TARGET_BUNDLE_ID:-com.xiongxiao.xiaoxiongapp}" <<'PYEOF'
+import plistlib, sys
+path, team, bid = sys.argv[1], sys.argv[2], sys.argv[3]
+d = {
+    'application-identifier': f'{team}.{bid}',
+    'com.apple.developer.team-identifier': team,
+    'get-task-allow': True,
+}
+with open(path, 'wb') as f:
+    plistlib.dump(d, f)
+print('    entitlements ->', d['application-identifier'])
+PYEOF
 if [[ -f "$ENTITLES" ]]; then
   codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$ENTITLES" "$TMP/$SCHEME.app/$SCHEME"
 else

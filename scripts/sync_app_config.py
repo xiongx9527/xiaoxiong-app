@@ -462,6 +462,19 @@ def patch_android_strings(cfg: dict) -> None:
 def patch_android_manifest() -> None:
     def transform(text: str) -> str:
         text = text.replace('        android:theme="@style/SplashTheme"\n', "")
+        # OAuth 回调 scheme 按环境隔离：三环境同机共存时回调不串台
+        env_name = os.environ.get("APP_ENV", "dev")
+        scheme = {"dev": "xiaoxiongapp-dev", "test": "xiaoxiongapp-test"}.get(env_name, "xiaoxiongapp")
+        text = re.sub(
+            r'(<data android:scheme=")[^"]+(" android:host="oauth" />)',
+            lambda m: m.group(1) + scheme + m.group(2),
+            text,
+        )
+        text = re.sub(
+            r'(<!-- OAuth2 授权回调：)[^ ]+(://oauth/callback -->)',
+            lambda m: m.group(1) + scheme + m.group(2),
+            text,
+        )
         return sub_required(
             r'(      <activity\n        android:name="\.MainActivity"\n)',
             lambda m: m.group(1) + '        android:theme="@style/SplashTheme"\n',

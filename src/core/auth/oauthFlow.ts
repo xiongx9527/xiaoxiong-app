@@ -14,8 +14,20 @@ import { z } from 'zod';
 import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader, getMcpOAuthTokenState, oauthLog } from '../tools/mcpTool';
 import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
 import { t } from '../i18n';
+import { APP_ENV } from '../../config';
 
-export const OAUTH_CALLBACK_SCHEME = 'xiaoxiongapp://oauth/callback';
+/** 各环境独立的 OAuth 回调 scheme：三个 App 同机共存时回调不会串台 */
+const SCHEME_BY_ENV: Record<string, string> = {
+  dev: 'xiaoxiongapp-dev',
+  test: 'xiaoxiongapp-test',
+  pro: 'xiaoxiongapp',
+};
+export function getOAuthCallbackScheme(): string {
+  return SCHEME_BY_ENV[APP_ENV] ?? 'xiaoxiongapp';
+}
+export function getOAuthCallbackUrl(): string {
+  return `${getOAuthCallbackScheme()}://oauth/callback`;
+}
 // 工具名由动态发现获得（不写死具体工具名/前缀）
 
 type PendingResolve = { resolve: (r: string) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> };
@@ -65,8 +77,9 @@ export function isOAuthAuthorizeTool(name: string | undefined): boolean {
 
 /** App 启动时调用：监听 URL scheme 回调 */
 export function initOAuthLinkListener(): () => void {
+  const callbackUrl = getOAuthCallbackUrl();
   const sub = Linking.addEventListener('url', ({ url }) => {
-    if (!url.startsWith('xiaoxiongapp://oauth/callback')) return;
+    if (!url.startsWith(callbackUrl)) return;
     const code = new URL(url).searchParams.get('code');
     const state = new URL(url).searchParams.get('state') ?? undefined;
     oauthLog(`回调 code=${!!code} pending=${!!pending}`);
@@ -78,7 +91,7 @@ export function initOAuthLinkListener(): () => void {
   });
   // 冷启动：App 被 URL 唤起时 initialURL 带回调
   void Linking.getInitialURL().then(url => {
-    if (!url?.startsWith('xiaoxiongapp://oauth/callback')) return;
+    if (!url?.startsWith(callbackUrl)) return;
     const code = new URL(url).searchParams.get('code');
     const state = new URL(url).searchParams.get('state') ?? undefined;
     if (code && pending) {
@@ -180,7 +193,10 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       if (!authorizeTool || !exchangeTool) return fail(t('oauth.serviceUnavailable'));
 
       // 1. 拿授权地址（兼容信封 data / MCP content[0].text / 直接对象）
-      const raw = await callMcpToolDirect(authorizeTool, {});
+      // 传当前环境的 redirect_uri：服务端按它生成 authorizeUrl 并关联 state，
+      // 换 token 时再传同一个，满足 OAuth authorize/token redirect_uri 一致性要求。
+      const callbackUrl = getOAuthCallbackUrl();
+      const raw = await callMcpToolDirect(authorizeTool, { redirect_uri: callbackUrl });
       const info = unwrapToolResult(raw);
       const authErr = toolError(info);
       if (authErr) {
@@ -190,6 +206,7 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       const authorizeUrl = typeof info.authorizeUrl === 'string' ? info.authorizeUrl : '';
       oauthLog(`authorizeUrl=${!!authorizeUrl} keys=${Object.keys(info).join(',')}`);
       if (!authorizeUrl) return fail(t('oauth.getUrlFailed'));
+      oauthLog(`env=${APP_ENV} callback=${callbackUrl}`);
       // token 请求头名由服务端授权工具返回，不写死在客户端
       const tokenHeaderRaw = info.tokenHeader ?? info.tokenName;
       const tokenHeader = typeof tokenHeaderRaw === 'string' && tokenHeaderRaw.trim() ? tokenHeaderRaw.trim() : null;
@@ -211,10 +228,10 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       } catch { return fail(t('oauth.incomplete')); }
 
       // 5. code 换 token（透传信封 → data.access_token）
-      // 不传 state：服务端 oauth_exchange_code 的 schema 只接受 code，传 state 会报
-      // unexpected keyword argument 导致换 token 失败 → 授权后无法续问。
-      // state 仅用于回调本地校验（handleOAuthCallback 已用），不参与换 token。
-      const tokenRaw = await callMcpToolDirect(exchangeTool, { code });
+      // 传 redirect_uri：需与生成授权地址时一致（服务端 schema 要求），
+      // 三环境共存时各自用自己 scheme，换 token 不会串台。
+      // state 仅用于回调本地校验，不参与换 token（schema 不接受 state）。
+      const tokenRaw = await callMcpToolDirect(exchangeTool, { code, redirect_uri: callbackUrl });
       const tokenInfo = unwrapToolResult(tokenRaw);
       const exchErr = toolError(tokenInfo);
       if (exchErr) {

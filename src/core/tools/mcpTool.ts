@@ -18,6 +18,7 @@ import { t as i18nT } from '../i18n';
 import { getOAuthToken, getOAuthTokenHeader } from '../auth/oauthToken';
 import { requestOAuthLogin, getMcpToolContext } from '../auth/oauthFlow';
 import { RnMcpTransport } from './mcpTransport';
+import { getMcpUrlOverride } from '../mcpConfig';
 
 type McpConfig = NonNullable<AppConfig['mcp']>;
 
@@ -448,12 +449,30 @@ function scheduleSessionCheck(toolkit: Toolkit, cfg: McpConfig): void {
   schedule(base);
 }
 
+/** 上一次会话用的 MCP 地址：设置页改地址后检测变化并重建会话 */
+let activeMcpUrl = '';
+
 /** 初始化远程 MCP（幂等，供 RnAiHandler 每次创建 Agent 时调用）。 */
-export async function initRemoteMcp(toolkit: Toolkit, cfg: McpConfig | undefined): Promise<void> {
+export async function initRemoteMcp(toolkit: Toolkit, cfgIn: McpConfig | undefined): Promise<void> {
   stopped = false;
-  mcpDebug.cfg = cfg ? `${cfg.enabled ? 'on' : 'off'}:${cfg.url ? 'url' : 'nourl'}` : 'none';
-  if (!cfg?.enabled || !cfg.url) return;
-  if (toolkitRef === toolkit && configRef === cfg && session && mcpToolCount(toolkit) > 0) {
+  if (!cfgIn?.enabled || !cfgIn.url) {
+    mcpDebug.cfg = cfgIn ? `${cfgIn.enabled ? 'on' : 'off'}:${cfgIn.url ? 'url' : 'nourl'}` : 'none';
+    return;
+  }
+  // 设置页有显式覆盖地址时才替换；否则用传入 cfg.url（测试/正常都走默认）
+  const override = getMcpUrlOverride();
+  const runtimeUrl = override.trim() || cfgIn.url;
+  const cfg: McpConfig = { ...cfgIn, url: runtimeUrl };
+  mcpDebug.cfg = `${cfg.enabled ? 'on' : 'off'}:${runtimeUrl}`;
+
+  const urlChanged = activeMcpUrl !== runtimeUrl;
+  if (urlChanged) {
+    activeMcpUrl = runtimeUrl;
+    session?.invalidate();
+    session = null;
+  }
+  // 幂等判断用 url 字符串（cfg 每轮是新对象，不能用引用相等）
+  if (toolkitRef === toolkit && activeMcpUrl === runtimeUrl && session && mcpToolCount(toolkit) > 0) {
     if (!sessionTimer) scheduleSessionCheck(toolkit, cfg);
     return;
   }
@@ -475,6 +494,13 @@ export async function initRemoteMcp(toolkit: Toolkit, cfg: McpConfig | undefined
       if (attempt < MAX_RETRY) await new Promise<void>(r => setTimeout(r, 500 * (attempt + 1)));
     }
   }
+}
+
+/** 设置页改地址后主动重连（可选：不调也在下一轮对话自动重连） */
+export function reconnectMcp(): void {
+  activeMcpUrl = '';
+  session?.invalidate();
+  session = null;
 }
 
 /** App 退出时停止探活。 */

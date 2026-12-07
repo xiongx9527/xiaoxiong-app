@@ -4,7 +4,7 @@
  */
 
 import React, { memo, useEffect, useMemo, useState } from 'react';
-import { Alert, Image, Linking, Modal, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, Linking, Modal, Platform, ScrollView, StatusBar, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { sqlite } from '../core/storage/sqliteBridge';
 import { APP_ENV, APP_VERSION } from '../config';
 import { getLocale, onLocaleChange, setLocale, t, type Locale } from '../core/i18n';
@@ -26,6 +26,8 @@ import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
 } from '../core/llmConfig';
+import { useMcpConfig, setMcpUrl, getDefaultMcpUrl } from '../core/mcpConfig';
+import { reconnectMcp } from '../core/tools/mcpTool';
 import { clearOAuthAll } from '../core/auth/oauthToken';
 import { clearMcpOAuthCache } from '../core/tools/mcpTool';
 
@@ -175,6 +177,10 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
   const llmCfg = useLlmConfig();
+  const mcpCfg = useMcpConfig();
+  const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
+  // override 异步加载完成后同步一次到输入框（之后只在外部改变时同步，不打扰用户输入）
+  useEffect(() => { setMcpDraft(mcpCfg.override); }, [mcpCfg.override]);
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
   useEffect(() => onDebugChange(() => setDebugState(isDebug())), []);
   useEffect(() => onAutoExitChange(() => setAutoExitState(isAutoExitEnabled())), []);
@@ -640,6 +646,42 @@ export function SettingsSheet({ visible, onClose }: Props) {
           </SettingRow>
         </Group>
 
+        {/* MCP 配置 */}
+        <Group {...groupProps(t('settings.groupMcp'), false)}>
+          <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
+            <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.mcpUrl')}</Text>
+            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{t('settings.mcpUrlHint')}</Text>
+            <TextInput
+              value={mcpDraft}
+              onChangeText={setMcpDraft}
+              placeholder={getDefaultMcpUrl()}
+              placeholderTextColor={tokens.textMuted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={[styles.mcpInput, { color: tokens.text, borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}
+            />
+            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 4 }}>
+              {t('settings.mcpDefault')}: {getDefaultMcpUrl()}
+            </Text>
+            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
+              <TouchableOpacity onPress={() => setMcpDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
+                <Text style={[styles.chipText, { color: tokens.text }]}>{t('settings.mcpUseDefault')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  void setMcpUrl(mcpDraft).then(() => {
+                    reconnectMcp();
+                    Alert.alert(t('oauth.requested'), t('settings.mcpSaved'));
+                  }).catch(() => undefined);
+                }}
+                style={[styles.chip, { borderColor: tokens.accent }]}>
+                <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Group>
+
         {/* 其他设置 */}
         <Group {...groupProps(t('settings.groupOther'), false)}>
           <SettingRow label={t('settings.debugMode')}>
@@ -711,6 +753,7 @@ const styles = StyleSheet.create({
   clearBtnText: { color: '#ff6b6b', fontSize: 9 },
   chip: { paddingVertical: m.sm - m.xs, paddingHorizontal: m.md + m.xs, borderRadius: m.radiusPill, borderWidth: m.hairline },
   chipText: { fontSize: m.fontSm },
+  mcpInput: { borderWidth: m.hairline, borderRadius: m.radiusSm, paddingVertical: m.sm, paddingHorizontal: m.md, fontSize: fs(m.fontSm), marginTop: 6 },
   settingBlock: { gap: m.sm },
   blockLabel: { fontSize: m.fontSm },
   swatches: { flexDirection: 'row', gap: m.sm },
