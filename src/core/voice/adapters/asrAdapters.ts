@@ -57,7 +57,8 @@ export class ApiAsr implements IAsr {
     const text = await new Promise<string>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', url);
-      xhr.setRequestHeader('Authorization', `Bearer ${getApiKey(this.cfg.apiKey)}`);
+      const authKey = getApiKey(this.cfg.apiKey);
+      if (authKey) xhr.setRequestHeader('Authorization', `Bearer ${authKey}`);
       for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
       xhr.onload = () => {
         try {

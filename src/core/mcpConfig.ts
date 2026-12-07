@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { storage } from './storage';
-import { config, API_BASE } from '../config';
+import { config, API_BASE, getApiKey } from '../config';
 
 const K_MCP_URL = 'app.mcpPath';
 
@@ -41,13 +41,16 @@ export interface McpInstance {
   name: string;
   description?: string;
 }
-/** 从当前 MCP 地址推导服务根，拉取可用实例列表。失败时返回空数组（不抛错）。 */
+/** 拉取可用实例列表。填了 API Key 才带鉴权头；失败返回空数组（不抛错）。 */
 export async function fetchMcpInstances(timeoutMs = 8000): Promise<McpInstance[]> {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const res = await fetch(`${API_BASE}/mcp/instances`, { signal: ctrl.signal });
+      const key = getApiKey(config.mcp?.apiKey);
+      const headers: Record<string, string> = {};
+      if (key) headers.Authorization = `Bearer ${key}`;
+      const res = await fetch(`${API_BASE}/mcp/instances`, { signal: ctrl.signal, headers });
       if (!res.ok) return [];
       const data = await res.json() as { instances?: McpInstance[] };
       return Array.isArray(data.instances) ? data.instances : [];

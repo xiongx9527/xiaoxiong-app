@@ -28,7 +28,6 @@ import {
 } from '../core/llmConfig';
 import { useMcpConfig, setMcpUrl, getDefaultMcpPath, fetchMcpInstances, buildMcpPathForInstance, type McpInstance } from '../core/mcpConfig';
 import { useApiKeyValue, setApiKeyValue } from '../core/apiKeyConfig';
-import { reconnectMcp } from '../core/tools/mcpTool';
 import { clearOAuthAll } from '../core/auth/oauthToken';
 import { clearMcpOAuthCache } from '../core/tools/mcpTool';
 
@@ -657,9 +656,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
-                  void setApiKeyValue(apiKeyDraft).then(() => {
-                    Alert.alert(t('oauth.requested'), t('settings.mcpSaved'));
-                  }).catch(() => undefined);
+                  void setApiKeyValue(apiKeyDraft).catch(() => undefined);
                 }}
                 style={[styles.chip, { borderColor: tokens.accent }]}>
                 <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
@@ -721,10 +718,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
-                  void setMcpUrl(mcpDraft).then(() => {
-                    reconnectMcp();
-                    Alert.alert(t('oauth.requested'), t('settings.mcpSaved'));
-                  }).catch(() => undefined);
+                  void setMcpUrl(mcpDraft).catch(() => undefined);
                 }}
                 style={[styles.chip, { borderColor: tokens.accent }]}>
                 <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>

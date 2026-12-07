@@ -94,7 +94,8 @@ export class ApiTts implements ITts {
       xhr.open('POST', url);
       xhr.responseType = 'arraybuffer';
       xhr.setRequestHeader('Content-Type', 'application/json');
-      xhr.setRequestHeader('Authorization', `Bearer ${getApiKey(this.cfg.apiKey)}`);
+      const authKey = getApiKey(this.cfg.apiKey);
+      if (authKey) xhr.setRequestHeader('Authorization', `Bearer ${authKey}`);
       for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
       xhr.onload = () => {
         if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(`TTS API ${xhr.status}`)); return; }
