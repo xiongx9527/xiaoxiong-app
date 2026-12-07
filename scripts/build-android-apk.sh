@@ -12,7 +12,10 @@ else
   ANDROID_TASK="${ANDROID_TASK:-assembleRelease}"
 fi
 GRADLE_FLAGS="${GRADLE_FLAGS:---no-daemon}"
-ARTIFACT_OUTPUT="${APK_OUTPUT:-$ROOT/build/android/app-release.$BUILD_FORMAT}"
+APP_ENV="${APP_ENV:-dev}"
+APP_VERSION="$(APP_ENV="$APP_ENV" python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
+ENV_SUFFIX="$([[ "$APP_ENV" == "pro" ]] && echo "" || echo "-$APP_ENV")"
+ARTIFACT_OUTPUT="${APK_OUTPUT:-$ROOT/build/android/xiaoxiongApp-$APP_VERSION$ENV_SUFFIX.$BUILD_FORMAT}"
 
 echo "==> [1/4] 检查 Android SDK"
 if [[ -z "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}" ]]; then

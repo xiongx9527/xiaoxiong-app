@@ -26,6 +26,40 @@ export function getMcpUrl(): string {
 /** 原始覆盖值（空=使用默认） */
 export function getMcpUrlOverride(): string { return current; }
 
+/** 实例信息（GET /mcp/instances 返回） */
+export interface McpInstance {
+  slug: string;
+  name: string;
+  description?: string;
+}
+/** 从当前 MCP 地址推导服务根，拉取可用实例列表。失败时返回空数组（不抛错）。 */
+export async function fetchMcpInstances(timeoutMs = 8000): Promise<McpInstance[]> {
+  try {
+    const u = new URL(getMcpUrl());
+    // /mcp/ 或 /mcp/{slug}/ → 服务根
+    const idx = u.pathname.indexOf('/mcp/');
+    const base = idx >= 0 ? u.origin + u.pathname.slice(0, idx) : u.origin;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${base}/mcp/instances`, { signal: ctrl.signal });
+      if (!res.ok) return [];
+      const data = await res.json() as { instances?: McpInstance[] };
+      return Array.isArray(data.instances) ? data.instances : [];
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { return []; }
+}
+/** 用实例 slug 拼完整 MCP 端点：https://host/mcp/{slug}/ */
+export function buildMcpUrlForInstance(slug: string): string {
+  const u = new URL(getMcpUrl());
+  const idx = u.pathname.indexOf('/mcp/');
+  const base = idx >= 0 ? u.origin + u.pathname.slice(0, idx) : u.origin;
+  const clean = slug.trim();
+  return `${base}/mcp/${clean}/`;
+}
+
 let current = '';
 let loaded = false;
 

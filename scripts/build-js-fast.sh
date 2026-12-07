@@ -6,7 +6,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 SCHEME="xiaoxiongApp"
-APP="$ROOT/build/ios/$SCHEME.xcarchive/Products/Applications/$SCHEME.app"
+ARCHIVE="${IOS_ARCHIVE_PATH:-$ROOT/build/ios/$SCHEME.xcarchive}"
+APP="$ARCHIVE/Products/Applications/$SCHEME.app"
 [[ -d "$APP" ]] || { echo "找不到已归档的 .app，请先完整构建一次：npm run build:ios:ipa" >&2; exit 1; }
 
 echo "==> [1/4] 生成 JS bundle"
@@ -114,9 +115,11 @@ else
 fi
 
 echo "==> [4/4] 打包 IPA"
-IPA_DIR="$ROOT/build/ios/export"
+IPA_DIR="${IOS_EXPORT_DIR:-$ROOT/build/ios/export}"
 mkdir -p "$IPA_DIR"
-IPA="$IPA_DIR/$SCHEME.ipa"
+APP_VERSION="$(python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
+ENV_SUFFIX="$([[ "$APP_ENV" == "pro" ]] && echo "" || echo "-$APP_ENV")"
+IPA="$IPA_DIR/${IPA_NAME:-$SCHEME-$APP_VERSION$ENV_SUFFIX}.ipa"
 rm -f "$IPA"
 # IPA 必须是 Payload/<App>.app 结构，否则 iOS 安装器报 0xe8000067
 mkdir -p "$TMP/Payload"

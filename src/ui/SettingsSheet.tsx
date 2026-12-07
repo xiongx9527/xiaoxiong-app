@@ -26,7 +26,7 @@ import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
 } from '../core/llmConfig';
-import { useMcpConfig, setMcpUrl, getDefaultMcpUrl } from '../core/mcpConfig';
+import { useMcpConfig, setMcpUrl, getDefaultMcpUrl, fetchMcpInstances, buildMcpUrlForInstance, type McpInstance } from '../core/mcpConfig';
 import { reconnectMcp } from '../core/tools/mcpTool';
 import { clearOAuthAll } from '../core/auth/oauthToken';
 import { clearMcpOAuthCache } from '../core/tools/mcpTool';
@@ -179,6 +179,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const llmCfg = useLlmConfig();
   const mcpCfg = useMcpConfig();
   const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
+  const [mcpInstances, setMcpInstances] = useState<McpInstance[]>([]);
+  const [mcpFetching, setMcpFetching] = useState(false);
   // override 异步加载完成后同步一次到输入框（之后只在外部改变时同步，不打扰用户输入）
   useEffect(() => { setMcpDraft(mcpCfg.override); }, [mcpCfg.override]);
   useEffect(() => onFontScaleChange(() => { setFontColorKey(getFontColorKey()); setFontWeightKey(getFontWeightKey()); }), []);
@@ -664,9 +666,22 @@ export function SettingsSheet({ visible, onClose }: Props) {
             <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 4 }}>
               {t('settings.mcpDefault')}: {getDefaultMcpUrl()}
             </Text>
-            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
+            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
               <TouchableOpacity onPress={() => setMcpDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
                 <Text style={[styles.chipText, { color: tokens.text }]}>{t('settings.mcpUseDefault')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={mcpFetching}
+                onPress={() => {
+                  setMcpFetching(true);
+                  void fetchMcpInstances().then(list => {
+                    setMcpInstances(list);
+                    setMcpFetching(false);
+                    if (list.length === 0) Alert.alert(t('oauth.requested'), t('settings.mcpNoInstances'));
+                  });
+                }}
+                style={[styles.chip, { borderColor: tokens.border, opacity: mcpFetching ? 0.5 : 1 }]}>
+                <Text style={[styles.chipText, { color: tokens.text }]}>{mcpFetching ? t('settings.mcpFetching') : t('settings.mcpFetchInstances')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={() => {
@@ -679,6 +694,23 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
               </TouchableOpacity>
             </View>
+            {mcpInstances.length > 0 ? (
+              <View style={{ marginTop: 8 }}>
+                <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{t('settings.mcpInstances')}</Text>
+                {mcpInstances.map(inst => (
+                  <TouchableOpacity
+                    key={inst.slug}
+                    onPress={() => setMcpDraft(buildMcpUrlForInstance(inst.slug))}
+                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6, gap: 8 }}>
+                    <View style={{ flexShrink: 1 }}>
+                      <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>
+                      {inst.description ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{inst.description}</Text> : null}
+                    </View>
+                    <Text style={{ color: tokens.accent, fontSize: fs(m.fontXs) }}>{t('settings.mcpSelectInstance')}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
           </View>
         </Group>
 

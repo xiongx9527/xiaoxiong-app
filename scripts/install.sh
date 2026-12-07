@@ -12,6 +12,9 @@ PLATFORM="${1:-all}"
 IOS_UDID="${2:-${IOS_DEVICE_UDID:-}}"
 IOS_NAME="${IOS_DEVICE_NAME:-}"
 WIRELESS="${INSTALL_WIRELESS:-0}"
+INSTALL_ENV="${APP_ENV:-dev}"
+INSTALL_VER="$(python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
+INSTALL_SFX="$([[ "$INSTALL_ENV" == "pro" ]] && echo "" || echo "-$INSTALL_ENV")"
 
 detect_ios_device() {
   xcrun xcdevice list 2>/dev/null | python3 -c '
@@ -34,9 +37,12 @@ for d in data:
 }
 
 install_ios() {
-  local ipa="${IPA_PATH:-$ROOT/build/ios/export/xiaoxiongApp.ipa}"
+  local ipa="${IPA_PATH:-$ROOT/build/ios/export/xiaoxiongApp-$INSTALL_VER$INSTALL_SFX.ipa}"
   if [[ ! -f "$ipa" ]]; then
-    echo "缺少 IPA（$ipa），请先执行：bash scripts/build.sh ios" >&2
+    ipa="$(find "$ROOT/build/ios/export" -maxdepth 1 -name 'xiaoxiongApp-*.ipa' -print -quit 2>/dev/null || true)"
+  fi
+  if [[ ! -f "$ipa" ]]; then
+    echo "缺少 IPA，请先执行：bash scripts/build.sh ios" >&2
     return 1
   fi
   if [[ -z "$IOS_UDID" && -n "$IOS_NAME" ]]; then
@@ -73,9 +79,12 @@ enable_android_wireless() {
 }
 
 install_android() {
-  local apk="${APK_PATH:-$ROOT/build/android/app-release.apk}"
+  local apk="${APK_PATH:-$ROOT/build/android/xiaoxiongApp-$INSTALL_VER$INSTALL_SFX.apk}"
   if [[ ! -f "$apk" ]]; then
-    echo "缺少 APK（$apk），请先执行：bash scripts/build.sh android" >&2
+    apk="$(find "$ROOT/build/android" -maxdepth 1 -name 'xiaoxiongApp-*.apk' -print -quit 2>/dev/null || true)"
+  fi
+  if [[ ! -f "$apk" ]]; then
+    echo "缺少 APK，请先执行：bash scripts/build.sh android" >&2
     return 1
   fi
   if ! command -v adb >/dev/null 2>&1; then

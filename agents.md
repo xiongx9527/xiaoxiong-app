@@ -158,7 +158,7 @@ npm run deploy:github                          # GitHub Release
 
 **iOS 打包安装优先用快构**（务必先看这条，别默认走完整构建）：
 - 日常只改 JS / 资源（含 MCP、国际化、oauth 等）时，`npm run build:js:fast -- --install` 一步打包+安装，实测约 13s + 21s。该脚本只重打 JS bundle 塞进 `build/ios/xiaoxiongApp.xcarchive` 里已有的 `.app`，跳过 xcodebuild。
-- 仅当**原生代码或原生配置变了**（如 native 模块、podspec、`Info.plist`、签名、`app.config.json`）才走完整构建 `SKIP_POD_INSTALL=1 npm run build:ios:ipa`（实测 7 分钟，完整重编所有 Pods），再 `ios-deploy -b build/ios/export/xiaoxiongApp.ipa -i 9b1d0ccbaa83186e870714982b75822a21035075`。
+- 仅当**原生代码或原生配置变了**（如 native 模块、podspec、`Info.plist`、签名、`app.config.json`）才走完整构建 `SKIP_POD_INSTALL=1 npm run build:ios:ipa`（实测 7 分钟，完整重编所有 Pods），再 `ios-deploy -b build/ios/export/xiaoxiongApp-<版本>[-<环境>].ipa -i 9b1d0ccbaa83186e870714982b75822a21035075`。
 - 判断能否用快构：对比 `build/ios/xiaoxiongApp.xcarchive` 的归档时间之后有没有原生代码提交；只有 JS 提交就直接用快构。快构前提是归档 `.app` 存在且原生未变。
 - **三环境共存（需先解签名约束）**：改 bundle id 必须有**对应环境的 provisioning profile**（Apple 签名，本地改不了）。快构只换 JS、不跑 xcodebuild，无法生成新 profile——若强行改 bundle id 会装不上（`0xe8008015: A valid provisioning profile for this executable was not found`）。
   - **默认快构保持归档原生身份**：脚本从 `embedded.mobileprovision` 读出归档实际 bundle id，并把 `app.json` 的 `env` 校正为对应环境，bundle id / 显示名 / scheme / 签名都跟归档走，只换 JS bundle。这样日常秒级快构始终可安装。
@@ -169,7 +169,7 @@ npm run deploy:github                          # GitHub Release
 - Android 只打真机架构：`android/gradle.properties` 的 `reactNativeArchitectures=armeabi-v7a,arm64-v8a`，**不要加回 x86/x86_64**（模拟器架构，白占 63MB）。Android `.so` 在 APK 里是 Stored 不压缩（系统要求 mmap），所以包比 iOS 大是平台机制，不是打包失误。
 - 安装用 `ios-deploy`，不要用 `npm run install:ios`（devicectl 不认旧 UDID，实测报 `The specified device was not found`）。
 
-产物：`build/ios/export/xiaoxiongApp.ipa`、`build/android/app-release.apk`。完整环境变量清单见 `.env.example`，常用的有：
+产物命名：`xiaoxiongApp-<版本>[-<环境>].ipa` / `xiaoxiongApp-<版本>[-<环境>].apk`（pro 不带环境后缀，dev/test 带）。例如 dev 版：`build/ios/export/xiaoxiongApp-1.0.0-dev.ipa`、`build/android/xiaoxiongApp-1.0.0-dev.apk`。完整环境变量清单见 `.env.example`，常用的有：
 
 | 变量 | 作用 | 默认 |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ npm run deploy:github                          # GitHub Release
 已登记真机：熊枭的 iPad，UDID `9b1d0ccbaa83186e870714982b75822a21035075`（iOS 16.7.16）。安装命令：
 
 ```bash
-xcrun devicectl device install app --device 9b1d0ccbaa83186e870714982b75822a21035075 build/ios/export/xiaoxiongApp.ipa
+xcrun devicectl device install app --device 9b1d0ccbaa83186e870714982b75822a21035075 build/ios/export/xiaoxiongApp-<版本>[-<环境>].ipa
 ```
 
 ## 其它命令

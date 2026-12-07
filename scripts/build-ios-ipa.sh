@@ -14,9 +14,11 @@ IOS_SDK="${IOS_SDK:-iphoneos}"
 WORKSPACE="${IOS_WORKSPACE:-$ROOT/ios/$SCHEME.xcworkspace}"
 ARCHIVE="${IOS_ARCHIVE_PATH:-$ROOT/build/ios/$SCHEME.xcarchive}"
 EXPORT_DIR="${IOS_EXPORT_DIR:-$ROOT/build/ios/export}"
-IPA="$EXPORT_DIR/${IPA_NAME:-$SCHEME}.ipa"
-EXTRA_XCODEBUILD_FLAGS="${XCODEBUILD_FLAGS:-}"
 APP_ENV="${APP_ENV:-dev}"
+APP_VERSION="$(APP_ENV="$APP_ENV" python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
+ENV_SUFFIX="$([[ "$APP_ENV" == "pro" ]] && echo "" || echo "-$APP_ENV")"
+IPA="$EXPORT_DIR/${IPA_NAME:-$SCHEME-$APP_VERSION$ENV_SUFFIX}.ipa"
+EXTRA_XCODEBUILD_FLAGS="${XCODEBUILD_FLAGS:-}"
 if [[ -z "${EXPORT_METHOD:-}" ]]; then
   EXPORT_METHOD="$(APP_ENV="$APP_ENV" python3 -c '
 import json, os
@@ -113,6 +115,13 @@ if ! xcodebuild -exportArchive \
   mkdir -p "$PAYLOAD/Payload"
   cp -R "$APP_BUNDLE" "$PAYLOAD/Payload/"
   (cd "$PAYLOAD" && zip -qry "$IPA" Payload)
+else
+  # export 成功：xcodebuild 导出名固定为 $SCHEME.ipa，按 IPA_NAME 改名
+  EXPORTED="$EXPORT_DIR/$SCHEME.ipa"
+  if [[ -f "$EXPORTED" && "$EXPORTED" != "$IPA" ]]; then
+    mv -f "$EXPORTED" "$IPA"
+    echo "    IPA 改名: $(basename "$EXPORTED") -> $(basename "$IPA")"
+  fi
 fi
 
 if [[ ! -f "$IPA" ]]; then

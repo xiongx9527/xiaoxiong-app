@@ -27,9 +27,12 @@ export IOS_CONFIGURATION=Release
 export IOS_SDK=iphoneos
 export ANDROID_TASK=assembleRelease
 
-IPA="$ROOT/build/ios/export/xiaoxiongApp.ipa"
-APK="$ROOT/build/android/app-release.apk"
-AAB="$ROOT/build/android/app-release.aab"
+DEPLOY_ENV="${APP_ENV:-dev}"
+DEPLOY_VER="$(python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
+DEPLOY_SFX="$([[ "$DEPLOY_ENV" == "pro" ]] && echo "" || echo "-$DEPLOY_ENV")"
+IPA="$ROOT/build/ios/export/xiaoxiongApp-$DEPLOY_VER$DEPLOY_SFX.ipa"
+APK="$ROOT/build/android/xiaoxiongApp-$DEPLOY_VER$DEPLOY_SFX.apk"
+AAB="$ROOT/build/android/xiaoxiongApp-$DEPLOY_VER$DEPLOY_SFX.aab"
 
 build_for() {
   [[ "$SKIP_BUILD" == "1" ]] && { echo "跳过构建"; return; }
