@@ -181,6 +181,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
   const [mcpInstances, setMcpInstances] = useState<McpInstance[]>([]);
   const [mcpFetching, setMcpFetching] = useState(false);
+  const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
   const apiKey = useApiKeyValue();
   const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
   useEffect(() => { setApiKeyDraft(apiKey); }, [apiKey]);
@@ -611,6 +612,11 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
         {/* 应用信息 */}
         <Group {...groupProps(t('settings.appInfo'), false)}>
+          <SettingRow label={t('settings.appName')}>
+            <Text style={styles.infoText}>
+              {(appConfig as { environments?: Record<string, { displayName?: string }> }).environments?.[APP_ENV]?.displayName ?? appConfig.displayName}
+            </Text>
+          </SettingRow>
           {APP_ENV !== 'pro' ? (
             <SettingRow label={t('settings.envLabel')}>
               <Text style={styles.infoText}>{APP_ENV === 'dev' ? '开发' : '测试'} ({APP_ENV})</Text>
@@ -643,6 +649,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
             <TextInput
               value={apiKeyDraft}
               onChangeText={setApiKeyDraft}
+              onEndEditing={() => { void setApiKeyValue(apiKeyDraft).catch(() => undefined); }}
               placeholder={apiKey ? '••••••••' : t('settings.apiKey')}
               placeholderTextColor={tokens.textMuted}
               secureTextEntry
@@ -650,18 +657,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
               autoCorrect={false}
               style={[styles.mcpInput, { color: tokens.text, borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}
             />
-            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8 }}>
-              <TouchableOpacity onPress={() => setApiKeyDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
-                <Text style={[styles.chipText, { color: tokens.text }]}>{t('oauth.cancel')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  void setApiKeyValue(apiKeyDraft).catch(() => undefined);
-                }}
-                style={[styles.chip, { borderColor: tokens.accent }]}>
-                <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
-              </TouchableOpacity>
-            </View>
           </View>
           <SettingRow label={t('settings.clearAuth')} hint={t('settings.clearAuthHint')}>
             <TouchableOpacity
@@ -686,59 +681,54 @@ export function SettingsSheet({ visible, onClose }: Props) {
           <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
             <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.mcpUrl')}</Text>
             <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{t('settings.mcpUrlHint')}</Text>
-            <TextInput
-              value={mcpDraft}
-              onChangeText={setMcpDraft}
-              placeholder={getDefaultMcpPath()}
-              placeholderTextColor={tokens.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={[styles.mcpInput, { color: tokens.text, borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}
-            />
-            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 4 }}>
-              {t('settings.mcpDefault')}: {getDefaultMcpPath()}
-            </Text>
-            <View style={{ flexDirection: 'row', marginTop: 8, gap: 8, flexWrap: 'wrap' }}>
-              <TouchableOpacity onPress={() => setMcpDraft('')} style={[styles.chip, { borderColor: tokens.border }]}>
-                <Text style={[styles.chipText, { color: tokens.text }]}>{t('settings.mcpUseDefault')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                disabled={mcpFetching}
-                onPress={() => {
+            {/* 下拉框：点框体展开选项（默认 + 服务端实例），选中即保存 */}
+            <TouchableOpacity
+              onPress={() => {
+                const next = !mcpPickerOpen;
+                setMcpPickerOpen(next);
+                if (next && mcpInstances.length === 0) {
                   setMcpFetching(true);
                   void fetchMcpInstances().then(list => {
                     setMcpInstances(list);
                     setMcpFetching(false);
                     if (list.length === 0) Alert.alert(t('oauth.requested'), t('settings.mcpNoInstances'));
                   });
-                }}
-                style={[styles.chip, { borderColor: tokens.border, opacity: mcpFetching ? 0.5 : 1 }]}>
-                <Text style={[styles.chipText, { color: tokens.text }]}>{mcpFetching ? t('settings.mcpFetching') : t('settings.mcpFetchInstances')}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  void setMcpUrl(mcpDraft).catch(() => undefined);
-                }}
-                style={[styles.chip, { borderColor: tokens.accent }]}>
-                <Text style={[styles.chipText, { color: tokens.accent }]}>{t('settings.mcpSave')}</Text>
-              </TouchableOpacity>
-            </View>
-            {mcpInstances.length > 0 ? (
-              <View style={{ marginTop: 8 }}>
-                <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{t('settings.mcpInstances')}</Text>
-                {mcpInstances.map(inst => (
-                  <TouchableOpacity
-                    key={inst.slug}
-                    onPress={() => setMcpDraft(buildMcpPathForInstance(inst.slug))}
-                    style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6, gap: 8 }}>
-                    <View style={{ flexShrink: 1 }}>
-                      <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>
-                      {inst.description ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{inst.description}</Text> : null}
-                    </View>
-                    <Text style={{ color: tokens.accent, fontSize: fs(m.fontXs) }}>{t('settings.mcpSelectInstance')}</Text>
-                  </TouchableOpacity>
-                ))}
+                }
+              }}
+              style={[styles.mcpInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}>
+              <Text style={{ color: mcpDraft ? tokens.text : tokens.textMuted, fontSize: fs(m.fontSm), flexShrink: 1 }}>
+                {mcpDraft || `${t('settings.mcpDefault')} ${getDefaultMcpPath()}`}
+              </Text>
+              <Text style={{ color: tokens.textDim, fontSize: fs(m.fontSm) }}>{mcpFetching ? t('settings.mcpFetching') : (mcpPickerOpen ? '▴' : '▾')}</Text>
+            </TouchableOpacity>
+            {mcpPickerOpen ? (
+              <View style={{ marginTop: 6, borderWidth: m.hairline, borderColor: tokens.cardBorder, borderRadius: m.radiusSm, padding: m.sm }}>
+                {/* 默认选项 */}
+                <TouchableOpacity
+                  onPress={() => { void setMcpUrl('').catch(() => undefined); setMcpDraft(''); setMcpPickerOpen(false); }}
+                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+                  <View style={{ flexShrink: 1 }}>
+                    <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{t('settings.mcpUseDefault')}</Text>
+                    <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{getDefaultMcpPath()}</Text>
+                  </View>
+                  {!mcpDraft ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
+                </TouchableOpacity>
+                {/* 服务端实例选项 */}
+                {mcpInstances.map(inst => {
+                  const path = buildMcpPathForInstance(inst.slug);
+                  return (
+                    <TouchableOpacity
+                      key={inst.slug}
+                      onPress={() => { void setMcpUrl(path).catch(() => undefined); setMcpDraft(path); setMcpPickerOpen(false); }}
+                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+                      <View style={{ flexShrink: 1 }}>
+                        <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>
+                        {inst.description ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{inst.description}</Text> : null}
+                      </View>
+                      {mcpDraft === path ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             ) : null}
           </View>
