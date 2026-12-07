@@ -41,3 +41,11 @@ export async function clearOAuthToken(provider: string): Promise<void> {
     await SecureStore.deleteItemAsync(KEY_PREFIX + provider);
   } catch { /* ignore */ }
 }
+
+/** 清除 token + header 缓存（设置页手动清除授权用） */
+export async function clearOAuthAll(provider: string): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(KEY_PREFIX + provider);
+    await SecureStore.deleteItemAsync(HEADER_KEY_PREFIX + provider);
+  } catch { /* ignore */ }
+}

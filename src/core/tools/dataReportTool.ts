@@ -1,5 +1,5 @@
 /**
- * 系统工具 show_data_report：skill 驱动，LLM 把问数结果（columns/rows/chartType）
+ * 系统工具 show_data_report：skill 驱动，LLM 把数据结果（columns/rows/chartType）
  * 原样传入，客户端解析出 ReportBlock[] 并 emit dataReport 事件，
  * App 在光球下方渲染报表（表格 / 柱状 / 条形 / 折线 / 图片）。
  */

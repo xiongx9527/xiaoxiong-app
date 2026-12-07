@@ -26,6 +26,8 @@ import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
 } from '../core/llmConfig';
+import { clearOAuthAll } from '../core/auth/oauthToken';
+import { clearMcpOAuthCache } from '../core/tools/mcpTool';
 
 interface Props {
   visible: boolean;
@@ -618,6 +620,22 @@ export function SettingsSheet({ visible, onClose }: Props) {
           <SettingRow label={t('settings.changelog')}>
             <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
               <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
+            </TouchableOpacity>
+          </SettingRow>
+          <SettingRow label={t('settings.clearAuth')} hint={t('settings.clearAuthHint')}>
+            <TouchableOpacity
+              onPress={() => {
+                Alert.alert(t('settings.clearAuth'), t('settings.clearConfirm'), [
+                  { text: t('oauth.cancel'), style: 'cancel' },
+                  { text: t('settings.clearAuth'), style: 'destructive', onPress: () => {
+                    clearMcpOAuthCache();
+                    void clearOAuthAll('askdata');
+                  } },
+                ]);
+              }}
+              style={[styles.chip, selectedChip(false)]}
+            >
+              <Text style={[styles.chipText, chipText(false)]}>{t('settings.clearAuth')}</Text>
             </TouchableOpacity>
           </SettingRow>
         </Group>

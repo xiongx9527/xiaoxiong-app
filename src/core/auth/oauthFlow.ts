@@ -172,10 +172,12 @@ function toolError(body: Record<string, unknown>): string | null {
 }
 
 async function doOAuthLogin(question?: string, turnId?: number): Promise<string> {
+      // 失败时弹提示：doOAuthLogin 是 fire-and-forget，返回值被吞，不主动弹用户永远看不到失败
+      const fail = (msg: string): string => { Alert.alert(t('oauth.failedTitle'), msg); return msg; };
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
       const authorizeTool = await findMcpTool('oauth_authorize_url');
       const exchangeTool = await findMcpTool('oauth_exchange_code');
-      if (!authorizeTool || !exchangeTool) return t('oauth.serviceUnavailable');
+      if (!authorizeTool || !exchangeTool) return fail(t('oauth.serviceUnavailable'));
 
       // 1. 拿授权地址（兼容信封 data / MCP content[0].text / 直接对象）
       const raw = await callMcpToolDirect(authorizeTool, {});
@@ -183,12 +185,12 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       const authErr = toolError(info);
       if (authErr) {
         console.error('[OAUTH-FAIL] authorize_url 返回错误=', authErr, 'raw=', raw.slice(0, 200));
-        return t('oauth.getUrlFailed');
+        return fail(t('oauth.getUrlFailed'));
       }
       const authorizeUrl = typeof info.authorizeUrl === 'string' ? info.authorizeUrl : '';
       oauthLog(`authorizeUrl=${!!authorizeUrl} keys=${Object.keys(info).join(',')}`);
-      if (!authorizeUrl) return t('oauth.getUrlFailed');
-      // token 请求头名由服务端授权工具返回（如 X-SQLBOT-TOKEN / tokenName），不写死在客户端
+      if (!authorizeUrl) return fail(t('oauth.getUrlFailed'));
+      // token 请求头名由服务端授权工具返回，不写死在客户端
       const tokenHeaderRaw = info.tokenHeader ?? info.tokenName;
       const tokenHeader = typeof tokenHeaderRaw === 'string' && tokenHeaderRaw.trim() ? tokenHeaderRaw.trim() : null;
       oauthLog(`tokenHeader=${tokenHeader}`);
@@ -203,24 +205,27 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       await Linking.openURL(authorizeUrl);
 
       // 4. 等用户授权回调
-      let code: string; let state: string | undefined;
+      let code: string;
       try {
-        const r = JSON.parse(await callback); code = r.code; state = r.state;
-      } catch { return t('oauth.incomplete'); }
+        const r = JSON.parse(await callback); code = r.code;
+      } catch { return fail(t('oauth.incomplete')); }
 
       // 5. code 换 token（透传信封 → data.access_token）
-      const tokenRaw = await callMcpToolDirect(exchangeTool, { code, state });
+      // 不传 state：服务端 oauth_exchange_code 的 schema 只接受 code，传 state 会报
+      // unexpected keyword argument 导致换 token 失败 → 授权后无法续问。
+      // state 仅用于回调本地校验（handleOAuthCallback 已用），不参与换 token。
+      const tokenRaw = await callMcpToolDirect(exchangeTool, { code });
       const tokenInfo = unwrapToolResult(tokenRaw);
       const exchErr = toolError(tokenInfo);
       if (exchErr) {
         console.error('[OAUTH-FAIL] 换token返回错误=', exchErr, 'raw=', tokenRaw.slice(0, 300));
-        return t('oauth.credentialFailed');
+        return fail(t('oauth.credentialFailed'));
       }
       const token = typeof tokenInfo.access_token === 'string' ? tokenInfo.access_token : '';
       oauthLog(`换token ok=${!!token} len=${token.length}`);
       if (!token) {
         console.error('[OAUTH-FAIL] 换token无access_token raw=', tokenRaw.slice(0, 300));
-        return t('oauth.credentialFailed');
+        return fail(t('oauth.credentialFailed'));
       }
 
       // 6. 存 token + header 名 + 注入 MCP

@@ -291,6 +291,13 @@ export function setMcpOAuthTokenHeader(header: string | null): void {
   oauthTokenHeaderCache = header;
   oauthLog(`setHeader:${header}`);
 }
+/** 清除内存中的 token 缓存（设置页手动清除授权用） */
+export function clearMcpOAuthCache(): void {
+  oauthTokenCache = null;
+  oauthTokenHeaderCache = null;
+  oauthDebug.tokenState = '';
+}
+
 /** App 启动时从 secure-store 恢复 token 及其 header 名 */
 export async function restoreMcpOAuthToken(provider = 'askdata'): Promise<void> {
   oauthTokenCache = await getOAuthToken(provider);

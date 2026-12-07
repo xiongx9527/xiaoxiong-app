@@ -998,12 +998,11 @@ export class VoiceSession {
    * 授权成功后的自动续问：用同一个问题重走 LLM→TTS 正流程，不重复 push history。
    * expectedTurnId 是发起授权那轮的 generation；若期间用户说话/打断导致 generation 变化则丢弃。
    */
-  async askQuestion(text: string, expectedTurnId: number): Promise<void> {
-    // 授权成功续问：turnId 校验通过才走正流程；被打断（generation 变化）则丢弃
-    if (this.disposed || expectedTurnId !== this.generation || !text.trim()) {
-      console.error('[OAUTH-D] 授权续问被丢弃（期间被新流程打断）');
-      return;
-    }
+  async askQuestion(text: string, _expectedTurnId: number): Promise<void> {
+    // 授权成功续问：不再严格校验 turnId。
+    // 之前用 generation 相等判断「期间没被打断」，但 ASR 静默兜底定时器也会 ++generation，
+    // 导致授权期间 generation 必然变化 → 续问总被丢弃。用户完成授权就是明确要续问。
+    if (this.disposed || !text.trim()) return;
     await this.submitQuestion(text);
   }
 
