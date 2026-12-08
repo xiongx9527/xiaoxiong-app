@@ -64,6 +64,8 @@ export class RnChatModel extends ChatModelBase {
   private readonly timeoutMs: number;
   private readonly signal?: AbortSignal;
   private lastUsage?: ChatUsage;
+  /** reasoning 模型要求多轮回传上一轮 reasoning_content；AgentScope history 不带 thinking block，这里自行缓存 */
+  private lastReasoning = '';
 
   constructor({ modelName, api, timeoutMs = 30000, signal }: RnChatModelOptions) {
     super({ modelName, stream: true, maxRetries: 0 });
@@ -126,6 +128,17 @@ export class RnChatModel extends ChatModelBase {
       }
       messages.push(...toolResults);
     }
+    // AgentScope history 不含 thinking block，无法从 msgs 取上一轮 reasoning_content。
+    // 用实例缓存补注入到最后一条 assistant 消息（reasoning 模型多轮必需，否则 400）。
+    if (this.lastReasoning) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'assistant') {
+          messages[i].reasoning_content = this.lastReasoning;
+          break;
+        }
+      }
+    }
+    this.lastReasoning = ''; // 注入后清零，本轮消费的 reasoning 重新累积供下一轮
     // 工具 schema：AgentScope 通过 options.tools 传入（_formatToolSchemas 已格式化为 OpenAI 格式）
     const tools = (options as { tools?: unknown }).tools;
 
@@ -184,6 +197,7 @@ export class RnChatModel extends ChatModelBase {
           const reasoning = delta?.reasoning_content;
           const content = delta?.content;
           if (reasoning) {
+            this.lastReasoning += reasoning; // 累积本轮 reasoning，供下一轮 tool call 回传
             queue.push({
               type: 'chat', id: `rn-think-${Date.now()}`, createdAt,
               content: [{ type: 'thinking', thinking: reasoning, id: `think-${Date.now()}`, created_at: createdAt }],
