@@ -96,9 +96,11 @@ export class RnChatModel extends ChatModelBase {
       const blocks = (m.content ?? []) as unknown as Array<Record<string, unknown>>;
       const toolCalls: Array<Record<string, unknown>> = [];
       let text = '';
+      let reasoning = '';
       const toolResults: Array<Record<string, unknown>> = [];
       for (const b of blocks) {
         if (b.type === 'text') text += String(b.text ?? '');
+        else if (b.type === 'thinking') reasoning += String((b as { thinking?: string }).thinking ?? '');
         else if (b.type === 'tool_call') {
           toolCalls.push({
             id: b.id, type: 'function',
@@ -112,8 +114,15 @@ export class RnChatModel extends ChatModelBase {
           });
         }
       }
-      if (text || toolCalls.length) {
-        messages.push({ role: m.role, ...(text ? { content: text } : { content: '' }), ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
+      if (text || toolCalls.length || reasoning) {
+        // reasoning 模型（deepseek-flash 等）要求多轮对话回传上一轮 reasoning_content，
+        // 否则上游报 400「reasoning_content in thinking mode must be passed back」。
+        messages.push({
+          role: m.role,
+          ...(text ? { content: text } : { content: '' }),
+          ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+        });
       }
       messages.push(...toolResults);
     }
@@ -278,7 +287,6 @@ export class RnChatModel extends ChatModelBase {
           usage: modelRef.lastUsage,
         } as ChatResponse;
       }
-      if (!full && !toolCallBlocks.length) throw new Error('LLM returned empty content');
       // return 一个含完整正文的 ChatResponse（Agent 用它作为 completedResponse）
       const finalResp: ChatResponse = {
         type: 'chat', id: `rn-final-${Date.now()}`, createdAt,

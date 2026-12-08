@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Modal, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Image, Modal, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
@@ -34,6 +34,7 @@ import { loadAutoExitConfig } from './src/core/autoExitConfig';
 import { loadLlmConfig } from './src/core/llmConfig';
 import { loadMcpConfig } from './src/core/mcpConfig';
 import { loadApiKeyConfig } from './src/core/apiKeyConfig';
+import { configureAudioSession } from './src/core/audio/audioSession';
 import { startNetworkMonitor, stopNetworkMonitor, onNetworkChange, getNetworkQuality, getNetworkInfo, type NetworkQuality } from './src/core/networkMonitor';
 import { loadVoices } from './src/core/voiceConfig';
 import { loadVadConfig } from './src/core/vadConfig';
@@ -184,6 +185,15 @@ function App() {
     void loadApiKeyConfig().catch(() => undefined); // 加载 API Key 覆盖值
     void loadVoices().catch(() => undefined); // 加载系统 TTS 音色
     void loadVadConfig().catch(() => undefined); // 加载 VAD 配置
+    // 从后台（如 OAuth 跳浏览器）回前台：重新激活音频会话并让会话回 idle，
+    // 否则后台期间 ASR/采集状态可能卡住，回来后识别不了。KWS 一直在听，重新唤醒即可。
+    const offAppState = AppState.addEventListener('change', state => {
+      if (state !== 'active') return;
+      void configureAudioSession({ category: 'playAndRecord', activate: true }).catch(() => undefined);
+      const s = built.current?.session;
+      if (!s || s.currentPhase === 'idle') return;
+      void s.interrupt().catch(() => undefined);
+    });
     const off = onLocaleChange(() => {
       forceRender(n => n + 1);
     });
@@ -335,6 +345,7 @@ function App() {
       disposed = true;
       off();
       offOAuth();
+      offAppState.remove();
       if (instance) void instance.session.stop();
       stopMic();
       void stopPlayback();

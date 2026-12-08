@@ -255,8 +255,11 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       const tokenState = getMcpOAuthTokenState();
       oauthLog(`存完 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header} successHandler=${!!oauthSuccessHandler} turn=${turnId}`);
       oauthLog(`OK 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header}`);
-      // 授权成功：通知上层自动续问（带 question + 发起轮 turnId，上层校验是否仍有效）
+      // 授权成功：通知上层自动续问（带 question + 发起轮 turnId）
       if (question && oauthSuccessHandler) oauthSuccessHandler(question, turnId ?? -1);
+      // 授权成功：弹提示（doOAuthLogin 是 fire-and-forget，返回值被吞，不弹用户看不到）
+      // 延后到续问发起之后再弹，避免弹框抢占影响续问状态
+      setTimeout(() => Alert.alert(t('oauth.successTitle'), t('oauth.success')), 300);
   return t('oauth.success');
 }
 
