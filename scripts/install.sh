@@ -73,7 +73,17 @@ install_ios() {
     return 1
   fi
   echo "安装 IPA 到 ${IOS_UDID} (devicectl 同时支持 USB 与 Wi-Fi 设备)"
-  xcrun devicectl device install app --device "$IOS_UDID" "$ipa"
+  if xcrun devicectl device install app --device "$IOS_UDID" "$ipa"; then
+    return 0
+  fi
+  # devicectl 不认部分旧设备的 UDID（报 "The specified device was not found"），
+  # 回退到 ios-deploy（实测可装旧 iPad）。
+  echo "devicectl 安装失败，回退到 ios-deploy" >&2
+  if ! command -v ios-deploy >/dev/null 2>&1; then
+    echo "未找到 ios-deploy，请先安装：npm i -g ios-deploy" >&2
+    return 1
+  fi
+  ios-deploy --bundle "$ipa" --id "$IOS_UDID"
 }
 
 enable_android_wireless() {
