@@ -17,7 +17,7 @@ import appConfig from '../../app.config.json';
 import { m } from './metrics';
 import { fs, setFontScale, useFontScale, FONT_SCALE_OPTIONS, onFontScaleChange, getFontColorKey, setFontColor, FONT_COLORS, FONT_COLOR_KEYS, getFontWeightKey, setFontWeight, FONT_WEIGHTS, FONT_WEIGHT_KEYS } from '../core/fontConfig';
 import { setBgMode, setBgImage, useBgMode, useBgImage, useBgThumb, onBgModeChange, getGlowIntensity, setGlowIntensity, type BgMode, type GlowIntensity } from '../core/bgConfig';
-import { setHistoryVisible, useHistoryVisible, setHistoryDays, useHistoryDays, HISTORY_DAY_OPTIONS } from '../core/historyConfig';
+import { setHistoryDays, useHistoryDays, HISTORY_DAY_OPTIONS } from '../core/historyConfig';
 import * as ImagePicker from 'expo-image-picker';
 import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
 import { isAutoExitEnabled, setAutoExitEnabled, onAutoExitChange } from '../core/autoExitConfig';
@@ -181,7 +181,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [fontColorKey, setFontColorKey] = useState(getFontColorKey());
   const [fontWeightKey, setFontWeightKey] = useState(getFontWeightKey());
   const [debug, setDebugState] = useState(isDebug());
-  const historyVisible = useHistoryVisible();
   const historyDays = useHistoryDays();
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
@@ -743,14 +742,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
         {/* 历史对话 */}
         <Group {...groupProps(t('settings.groupHistory'), false)}>
-          <SettingRow label={t('settings.showHistory')} hint={t('settings.showHistoryHint')}>
-            <Switch
-              value={historyVisible}
-              onValueChange={on => { void setHistoryVisible(on); }}
-              trackColor={{ false: tokens.border, true: tokens.accent }}
-              thumbColor={historyVisible ? '#fff' : tokens.textMuted}
-            />
-          </SettingRow>
           <SettingRow label={t('settings.historyDays')} hint={t('settings.historyDaysHint')}>
             <View style={styles.chips}>
               {HISTORY_DAY_OPTIONS.map(d => (

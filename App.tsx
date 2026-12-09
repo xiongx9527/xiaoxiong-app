@@ -42,7 +42,7 @@ import { loadTtsConfig } from './src/core/ttsConfig';
 import { loadPromptTtsConfig } from './src/core/promptTtsConfig';
 import { loadBgConfig, useBgMode, useBgImage, glowOpacity } from './src/core/bgConfig';
 import { sqlite } from './src/core/storage/sqliteBridge';
-import { loadHistoryConfig, useHistoryVisible } from './src/core/historyConfig';
+import { loadHistoryConfig } from './src/core/historyConfig';
 import { initTheme, useTheme } from './src/ui/theme';
 import { VoiceOrb } from './src/ui/VoiceOrb';
 import { ChatCards } from './src/ui/ChatCards';
@@ -105,17 +105,23 @@ function App() {
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   // 数据到达后先显示小圆球，点击才展开报表/列表弹框
   const [dataPanelOpen, setDataPanelOpen] = useState(false);
-  // 小圆球 90s 无操作自动关闭，剩余秒数可见；打开详情页期间暂停，返回后重新计时
+  // 小圆球 90s 无操作自动关闭，剩余秒数可见；打开详情页期间暂停，返回后从剩余时间继续（不重置）
   const DATA_PEEK_SECONDS = 90;
   const [dataPeekRemaining, setDataPeekRemaining] = useState(DATA_PEEK_SECONDS);
   const dataPeekTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const prevHasData = useRef(false);
   const clearDataPeekTimer = () => {
     if (dataPeekTimer.current) { clearInterval(dataPeekTimer.current); dataPeekTimer.current = null; }
   };
+  // 只有「新数据到达」才重置倒计时；开关详情页只暂停/继续，不动剩余秒数
+  useEffect(() => {
+    const hasData = !!(dataReport || dataList);
+    if (hasData && !prevHasData.current) setDataPeekRemaining(DATA_PEEK_SECONDS);
+    prevHasData.current = hasData;
+  }, [dataReport, dataList]);
   useEffect(() => {
     clearDataPeekTimer();
-    if ((dataReport || dataList) && !dataPanelOpen) {
-      setDataPeekRemaining(DATA_PEEK_SECONDS);
+    if ((dataReport || dataList) && !dataPanelOpen && dataPeekRemaining > 0) {
       dataPeekTimer.current = setInterval(() => {
         setDataPeekRemaining(prev => {
           if (prev <= 1) {
@@ -128,6 +134,7 @@ function App() {
         });
       }, 1000);
     }
+    // 故意不依赖 dataPeekRemaining：否则每秒重建定时器会抖动
     return clearDataPeekTimer;
   }, [dataReport, dataList, dataPanelOpen]);
   const { width: winWidth } = useWindowDimensions();
@@ -136,6 +143,8 @@ function App() {
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
   const [finalizedQueue, setFinalizedQueue] = useState<Array<{ id: string; text: string }>>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false); // 右上角「+」展开菜单
+  const [historyModalOpen, setHistoryModalOpen] = useState(false); // 历史对话弹框（由「+」打开）
   const lastTapRef = useRef(0); // 防快速点击
   const ttsFailedRef = useRef(false); // 本轮 TTS 是否已失败（防止迟到 ttsEnd 把 failed 覆盖成 done）
   const [diag, setDiag] = useState(t('debug.initializing'));
@@ -149,7 +158,6 @@ function App() {
   const { tokens: c } = useTheme();
   const bgMode = useBgMode();
   const bgImage = useBgImage();
-  const historyVisible = useHistoryVisible();
   // 稳定背景 Image source：避免 App 频繁重渲染时 RN 重新加载大图
   const bgImageSource = useMemo(() => (bgImage ? { uri: bgImage } : undefined), [bgImage]);
 
@@ -623,7 +631,7 @@ function App() {
       <StatusBar barStyle="light-content" />
 
       <View style={styles.header}>
-        {/* 与齿轮同一行、横幅居中占 70% 宽；齿轮在左侧，互不遮挡；调试模式无 × 保证始终可见 */}
+        {/* 横幅居中占 70% 宽；右上角「+」在右侧，互不遮挡；调试模式无 × 保证始终可见 */}
         {netBannerVisible && (!networkBannerDismissed || debug) ? (
           <View style={[styles.networkBanner, { borderColor: c.border }]}>
             <Text style={{ flex: 1, color: netBannerColor, fontSize: 13, textAlign: 'center' }}>{netBannerText}</Text>
@@ -638,20 +646,42 @@ function App() {
             ) : null}
           </View>
         ) : null}
-        <TouchableOpacity
-          style={[styles.gear, { backgroundColor: c.gearBg, borderColor: c.border }]}
-          onPress={() => setSettingsOpen(true)}
-          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          accessibilityLabel={t('settings.title')}
-        >
-          <Text style={{ color: c.text, fontSize: fs(m.fontLg) }}>⚙</Text>
-        </TouchableOpacity>
       </View>
-      {/* 历史对话侧栏：默认左侧常驻，设置页可开关 */}
-      {historyVisible && built.current ? (
-        <View style={styles.historyDock} pointerEvents="box-none">
-          <HistoryDrawer currentSessionId={built.current.session.id} refreshTick={historyTick} />
-        </View>
+      {/* 右上角「+」：点开展开「设置 / 历史对话」；设置按钮与历史按钮合并于此 */}
+      <View style={styles.plusDock} pointerEvents="box-none">
+        <TouchableOpacity
+          style={[styles.plusBtn, { backgroundColor: c.gearBg, borderColor: c.border }]}
+          onPress={() => setPlusMenuOpen(v => !v)}
+          hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityLabel={t('home.plusMenu')}
+        >
+          <Text style={{ color: c.text, fontSize: 22, lineHeight: 24 }}>{plusMenuOpen ? '×' : '+'}</Text>
+        </TouchableOpacity>
+        {plusMenuOpen ? (
+          <View style={[styles.plusMenu, { backgroundColor: c.cardBg, borderColor: c.border }]}>
+            <TouchableOpacity
+              style={styles.plusMenuItem}
+              onPress={() => { setPlusMenuOpen(false); setSettingsOpen(true); }}
+            >
+              <Text style={{ color: c.text, fontSize: 14 }}>⚙ {t('settings.title')}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.plusMenuItem}
+              onPress={() => { setPlusMenuOpen(false); setHistoryModalOpen(true); }}
+            >
+              <Text style={{ color: c.text, fontSize: 14 }}>☰ {t('history.title')}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+      </View>
+      {/* 历史对话弹框：由右上角「+」打开 */}
+      {built.current ? (
+        <HistoryDrawer
+          currentSessionId={built.current.session.id}
+          refreshTick={historyTick}
+          visible={historyModalOpen}
+          onClose={() => setHistoryModalOpen(false)}
+        />
       ) : null}
 
       <View style={styles.stage}>
@@ -756,12 +786,13 @@ function App() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24, position: 'relative' },
-  historyDock: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 5 },
   header: { position: 'relative', height: 44 },
   networkBanner: { position: 'absolute', left: '17%', width: '66%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
-  // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60
-  // 与历史按钮对称：历史按钮距屏幕右缘 4dp；header 在 page padding 18 内，故 -14+18=4
-  gear: { position: 'absolute', left: -14, top: 4, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  // 右上角「+」：往屏幕内收一点，避免圆形按钮贴边被裁切
+  plusDock: { position: 'absolute', right: 6, top: 28, zIndex: 20, alignItems: 'flex-end' },
+  plusBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  plusMenu: { marginTop: 6, minWidth: 132, borderRadius: 10, borderWidth: 1, paddingVertical: 4, overflow: 'hidden' },
+  plusMenuItem: { paddingVertical: 10, paddingHorizontal: 14 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   orbWrap: { position: 'relative', width: 148, height: 148, alignItems: 'center', justifyContent: 'center' },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },

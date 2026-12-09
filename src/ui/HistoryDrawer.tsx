@@ -1,9 +1,9 @@
 /**
  * 历史对话侧栏：首页左侧常驻显示当前 session 的所有对话（默认）或全部会话。
- * 有 payload 的消息（报表/列表）带按钮，点击弹框完整渲染。由设置页开关控制是否显示。
+ * 有 payload 的消息（报表/列表）带按钮，点击弹框完整渲染。由首页右上角「+」菜单打开。
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions, type ScrollViewInstance } from 'react-native';
+import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View, type ScrollViewInstance } from 'react-native';
 import { sqlite, type ChatMessage } from '../core/storage/sqliteBridge';
 import { useHistoryDays } from '../core/historyConfig';
 import { t } from '../core/i18n';
@@ -15,6 +15,9 @@ interface Props {
   currentSessionId: string;
   /** 一轮完成时递增，触发重新加载当前会话 */
   refreshTick?: number;
+  /** 由首页「+」菜单控制显示 */
+  visible: boolean;
+  onClose: () => void;
 }
 
 type MediaPayload = { type: 'report'; payload: DataReportPayload } | { type: 'list'; payload: DataListPayload };
@@ -27,12 +30,8 @@ function formatMessageTime(ts: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
+export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose }: Props) {
   const { tokens: c } = useTheme();
-  const { width: winWidth } = useWindowDimensions();
-  // 历史对话改为居中弹框：宽度占满，高度最多 70% 屏高
-  const [visible, setVisible] = useState(false);
-  const drawerW = winWidth;
   const [allSessions, setAllSessions] = useState(false);
   const historyDays = useHistoryDays();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -60,17 +59,10 @@ export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
 
   return (
     <>
-      <TouchableOpacity
-        onPress={() => setVisible(true)}
-        style={[styles.bubble, { backgroundColor: c.gearBg, borderColor: c.border }]}
-        accessibilityLabel={t('history.title')}
-      >
-        <Text style={{ color: c.text, fontSize: 17 }}>☰</Text>
-      </TouchableOpacity>
-      <Modal visible={visible} animationType="slide" onRequestClose={() => setVisible(false)}>
+      <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
         <View style={[styles.pageRoot, { backgroundColor: c.bg }]}>
           <View style={[styles.pageHead, { borderBottomColor: c.cardBorder }]}>
-            <TouchableOpacity onPress={() => setVisible(false)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Text style={{ color: c.accent, fontSize: 16 }}>‹ {t('card.back')}</Text>
             </TouchableOpacity>
             <Text style={[styles.pageTitle, { color: c.accent }]}>{t('history.title')}</Text>
@@ -140,8 +132,6 @@ export function HistoryDrawer({ currentSessionId, refreshTick }: Props) {
 }
 
 const styles = StyleSheet.create({
-  // 历史按钮：距屏幕右缘 4dp、顶部 28dp（用户认可的位置），设置按钮按此对齐
-  bubble: { position: 'absolute', top: 28, right: 4, width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   // 居中弹框卡片（内容与数据弹框同款）
   root: { borderWidth: 1, borderRadius: 10, overflow: 'hidden' },
   closeBtn: { width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(220,53,69,0.9)', alignItems: 'center', justifyContent: 'center' },
