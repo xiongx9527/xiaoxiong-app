@@ -36,6 +36,7 @@ jest.mock('../src/core/session/wakeConfig', () => ({ getWakeConfig: () => ({}) }
 jest.mock('../src/core/bargeInConfig', () => ({ isBargeInEnabled: () => false, getBargeInQueueLength: () => 5 }));
 jest.mock('../src/core/autoExitConfig', () => ({ isAutoExitEnabled: () => false }));
 jest.mock('../src/core/llmConfig', () => ({ getLlmConfig: () => ({ llmTimeoutMs: 12000, errorPromptEnabled: false }) }));
+jest.mock('../src/core/promptTtsConfig', () => ({ getPromptTtsConfig: () => ({ enabled: false }) }));
 jest.mock('../src/core/utils/retry', () => ({ withRetry: (fn: () => unknown) => fn() }));
 jest.mock('../src/core/voice/modelPaths', () => ({
   splitIntoSentences: () => ({ ready: [], remaining: '' }),

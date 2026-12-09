@@ -24,6 +24,7 @@ import { IdleExitMonitor } from './idleExit';
 import { isBargeInEnabled, getBargeInQueueLength } from '../bargeInConfig';
 import { isAutoExitEnabled } from '../autoExitConfig';
 import { getLlmConfig } from '../llmConfig';
+import { getPromptTtsConfig } from '../promptTtsConfig';
 import { StreamingAsr } from '../voice/adapters/streamingAsr';
 import { setTtsPlaybackCallbacks, isTtsQueueEmpty } from '../voice/adapters/ttsAdapters';
 import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
@@ -627,9 +628,11 @@ export class VoiceSession {
     mode: PromptMode = 'auto',
   ): void {
     const text = t(key, params);
+    // 设置页开关「提示音用 TTS 合成」：只影响 auto（显式 mp3/tts 保持调用方原意）。
+    const effectiveMode: PromptMode = (mode === 'auto' && getPromptTtsConfig().enabled) ? 'tts' : mode;
     // 唤醒问候/告别：直接播预录制 MP3（"小熊"voice），不走 TTS 合成、不往对话卡片塞文字
     const mp3Key = (key === 'wake.ack' || key === 'wake.stillThere' || key === 'wake.bye') ? key as SootheSoundKey : soundKey;
-    if (mode !== 'tts' && mp3Key && isSootheSoundReady(mp3Key)) {
+    if (effectiveMode !== 'tts' && mp3Key && isSootheSoundReady(mp3Key)) {
       // 唤醒提示音播完保持 listening（等用户说话），不发 ttsEnd（否则界面会退回待唤醒）
       this.playPromptMp3(mp3Key);
       return; // MP3 播报后不再走系统 TTS，也不显示文字

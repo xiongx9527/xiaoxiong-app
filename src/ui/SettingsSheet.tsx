@@ -29,6 +29,7 @@ import {
   useTtsConfig, setTtsConfig,
   TTS_POOL_OPTIONS, TTS_TIMEOUT_OPTIONS, TTS_WAITERS_OPTIONS, TTS_IDLE_OPTIONS,
 } from '../core/ttsConfig';
+import { usePromptTtsConfig, setPromptTtsConfig } from '../core/promptTtsConfig';
 import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
@@ -184,6 +185,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
   const tts = useTtsConfig();
+  const promptTts = usePromptTtsConfig();
   const llmCfg = useLlmConfig();
   const mcpCfg = useMcpConfig();
   const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
@@ -699,6 +701,14 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 </TouchableOpacity>
               ))}
             </View>
+          </SettingRow>
+          <SettingRow label={t('settings.promptTts')} hint={t('settings.promptTtsHint')}>
+            <Switch
+              value={promptTts.enabled}
+              onValueChange={(v) => { void setPromptTtsConfig({ enabled: v }).catch(() => undefined); }}
+              trackColor={{ false: tokens.border, true: tokens.accent }}
+              thumbColor={promptTts.enabled ? '#fff' : tokens.textMuted}
+            />
           </SettingRow>
         </Group>
 
