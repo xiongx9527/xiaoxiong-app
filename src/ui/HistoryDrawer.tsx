@@ -8,7 +8,7 @@ import { sqlite, type ChatMessage } from '../core/storage/sqliteBridge';
 import { useHistoryDays } from '../core/historyConfig';
 import { t } from '../core/i18n';
 import { useTheme } from './theme';
-import { DataDetailPage } from './DataDetailPage';
+import { DataDetailView } from './DataDetailPage';
 import type { DataReportPayload, DataListPayload } from '../core/voice/types';
 
 interface Props {
@@ -53,31 +53,28 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
     }
   }, [allSessions, currentSessionId, historyDays, refreshTick]);
 
-  // iOS 上两个 Modal 同时可见会层级错乱/崩溃：先关历史页，等它完全隐藏后再开详情
-  const pendingMedia = useRef<MediaPayload | null>(null);
+  // 查看数据详情：在同一个 Modal 内切换内容（iOS 上两个 Modal 快速 present/dismiss 会崩）
   const openMedia = (raw: string) => {
-    try {
-      pendingMedia.current = JSON.parse(raw) as MediaPayload;
-      onClose();
-    } catch { pendingMedia.current = null; }
+    try { setMedia(JSON.parse(raw) as MediaPayload); } catch { /* ignore */ }
+  };
+  const goBack = () => {
+    if (media) setMedia(null); // 详情 → 返回历史列表（同一 Modal，不切换 Modal）
+    else onClose();            // 历史列表 → 关闭整个 Modal
   };
 
   return (
     <>
-      <Modal
-        visible={visible}
-        animationType="slide"
-        onRequestClose={onClose}
-        onDismiss={() => {
-          if (pendingMedia.current) {
-            setMedia(pendingMedia.current);
-            pendingMedia.current = null;
-          }
-        }}
-      >
+      <Modal visible={visible} animationType="slide" onRequestClose={goBack}>
+        {media ? (
+          <DataDetailView
+            kind={media.type}
+            payload={media.payload}
+            onClose={() => setMedia(null)}
+          />
+        ) : (
         <View style={[styles.pageRoot, { backgroundColor: c.bg }]}>
           <View style={[styles.pageHead, { borderBottomColor: c.cardBorder }]}>
-            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <TouchableOpacity onPress={goBack} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Text style={{ color: c.accent, fontSize: 16 }}>‹ {t('card.back')}</Text>
             </TouchableOpacity>
             <Text style={[styles.pageTitle, { color: c.accent }]}>{t('history.title')}</Text>
@@ -134,14 +131,8 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
             </>
           </View>
         </View>
+        )}
       </Modal>
-      {/* 查看数据详情：与历史 Modal 互斥（历史完全隐藏后才开），避免 iOS 两个 Modal 冲突 */}
-      <DataDetailPage
-        visible={!!media}
-        kind={media?.type ?? 'report'}
-        payload={media?.payload ?? null}
-        onClose={() => setMedia(null)}
-      />
     </>
   );
 }
