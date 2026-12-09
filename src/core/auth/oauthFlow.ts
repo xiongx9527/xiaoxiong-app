@@ -9,7 +9,7 @@
  * 4. App 层收到 URL 调 handleOAuthCallback(code, state)
  * 5. 调 MCP 工具 oauth_exchange_code 换 token → 存 secure-store → 注入 MCP 请求
  */
-import { Alert, Linking } from 'react-native';
+import { Alert, AppState, Linking } from 'react-native';
 import { z } from 'zod';
 import { callMcpToolDirect, findMcpTool, setMcpOAuthToken, setMcpOAuthTokenHeader, getMcpOAuthTokenState, oauthLog } from '../tools/mcpTool';
 import { saveOAuthToken, saveOAuthTokenHeader } from './oauthToken';
@@ -39,8 +39,26 @@ let oauthInFlight: Promise<string> | null = null;
  * 再次调授权工具；若不在这里拦，会连续弹好几次框。取消/授权结束都要清掉，允许下次重新弹。
  */
 let oauthDialogShown = false;
+/**
+ * 授权冷却：用户去浏览器但没完成授权就返回（或取消）后，一段时间内不再自动弹框。
+ * 否则没有 token → 数据工具一直报需要授权 → LLM 每轮都调 oauth_login → 反复弹框骚扰用户。
+ */
+const OAUTH_COOLDOWN_MS = 60_000;
+let oauthCooldownUntil = 0;
+/** 用户离开 App 去浏览器时置位：回到前台且无 code 回调说明没完成 */
+let leftForBrowser = false;
+function startOAuthCooldown(): void {
+  oauthCooldownUntil = Date.now() + OAUTH_COOLDOWN_MS;
+  leftForBrowser = false;
+  oauthLog(`进入授权冷却 ${OAUTH_COOLDOWN_MS}ms`);
+}
 /** 重置弹框锁（测试用；真实场景由取消/授权结束清除） */
-export function resetOAuthDialog(): void { oauthDialogShown = false; oauthInFlight = null; }
+export function resetOAuthDialog(): void {
+  oauthDialogShown = false;
+  oauthInFlight = null;
+  oauthCooldownUntil = 0;
+  leftForBrowser = false;
+}
 
 /** 授权成功后回调（question + 发起轮的 turnId）：由 factory 注册，用于自动续问 */
 type OAuthSuccessHandler = (question: string, turnId: number) => void;
@@ -101,7 +119,22 @@ export function initOAuthLinkListener(): () => void {
       p.resolve(JSON.stringify({ code, state }));
     }
   }).catch(() => undefined);
-  return () => sub.remove();
+  // 去浏览器授权后没完成就返回：回前台时没有 code 回调 → 进入冷却，避免反复弹框。
+  // 用 timeout 等 Linking 回调先处理：成功回调会清 pending 并置 oauthInFlight=null。
+  const appSub = AppState.addEventListener('change', state => {
+    if (state === 'background' || state === 'inactive') {
+      if (oauthInFlight) leftForBrowser = true;
+      return;
+    }
+    if (state === 'active' && leftForBrowser && oauthInFlight) {
+      setTimeout(() => {
+        // 若还在等待回调（没拿到 code），说明用户没完成就回来了
+        if (leftForBrowser && oauthInFlight && pending) startOAuthCooldown();
+        leftForBrowser = false;
+      }, 600);
+    }
+  });
+  return () => { sub.remove(); appSub.remove(); };
 }
 
 /**
@@ -109,7 +142,12 @@ export function initOAuthLinkListener(): () => void {
  * 工具调用同步返回提示文本，不阻塞 LLM（避免 12s 超时）；授权成功后经 oauthSuccessHandler 自动续问。
  */
 export function requestOAuthLogin(question: string, turnId: number): string {
-  oauthLog(`弹框请求 q=${question.slice(0,8)} turn=${turnId} shown=${oauthDialogShown} inflight=${!!oauthInFlight}`);
+  oauthLog(`弹框请求 q=${question.slice(0,8)} turn=${turnId} shown=${oauthDialogShown} inflight=${!!oauthInFlight} cooldown=${oauthCooldownUntil > Date.now()}`);
+  // 冷却期：刚取消/未完成授权，不弹框，静默返回提示（LLM 会念给用户，但不骚扰）
+  if (Date.now() < oauthCooldownUntil) {
+    oauthLog('冷却期内，不弹框');
+    return t('oauth.cooldown');
+  }
   // 弹框当次就上锁：LLM 重试/重复调用时只返回提示，不再弹第二个框
   if (oauthDialogShown || oauthInFlight) {
     oauthLog('被锁拦住，不弹框');
@@ -123,7 +161,7 @@ export function requestOAuthLogin(question: string, turnId: number): string {
       {
         text: t('oauth.cancel'),
         style: 'cancel',
-        onPress: () => { oauthDialogShown = false; }, // 取消后允许下次重新弹
+        onPress: () => { oauthDialogShown = false; startOAuthCooldown(); }, // 取消后冷却，避免每句话都弹
       },
       {
         text: t('oauth.goAuthorize'),
@@ -187,7 +225,12 @@ function toolError(body: Record<string, unknown>): string | null {
 
 async function doOAuthLogin(question?: string, turnId?: number): Promise<string> {
       // 失败时弹提示：doOAuthLogin 是 fire-and-forget，返回值被吞，不主动弹用户永远看不到失败
-      const fail = (msg: string): string => { Alert.alert(t('oauth.failedTitle'), msg); return msg; };
+      // 同时进冷却：失败后下一句话若又触发授权，不会立刻再弹框骚扰
+      const fail = (msg: string): string => {
+        startOAuthCooldown();
+        Alert.alert(t('oauth.failedTitle'), msg);
+        return msg;
+      };
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
       console.error('[Z6] doOAuthLogin start');
       const authorizeTool = await findMcpTool('oauth_authorize_url');

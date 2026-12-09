@@ -661,18 +661,17 @@ export function SettingsSheet({ visible, onClose }: Props) {
               </View>
             ) : null}
           </View>
-          {/* 单个红色「初始化」按钮：点击后结果只在弹框展示，行内不留文字 */}
-          <View style={styles.row}>
-            <TouchableOpacity
-              onPress={initMcp}
-              disabled={mcpBusy}
-              style={[styles.chip, { borderColor: '#ff6b6b', flex: 1, marginTop: 6 }]}
-            >
-              <Text style={[styles.chipText, { color: '#ff6b6b', fontSize: fs(m.fontSm), textAlign: 'center' }]}>
-                {mcpBusy ? t('settings.mcpBusy') : t('settings.mcpInit')}
-              </Text>
-            </TouchableOpacity>
-          </View>
+          {/* 单个实心「初始化」按钮：点击后结果只在弹框展示，行内不留文字 */}
+          <TouchableOpacity
+            onPress={initMcp}
+            disabled={mcpBusy}
+            activeOpacity={0.7}
+            style={[styles.mcpInitBtn, { backgroundColor: mcpBusy ? 'rgba(255,107,107,0.45)' : '#ff6b6b' }]}
+          >
+            <Text style={styles.mcpInitBtnText}>
+              {mcpBusy ? t('settings.mcpBusy') : `↻ ${t('settings.mcpInit')}`}
+            </Text>
+          </TouchableOpacity>
         </Group>
 
         {/* 回答设置：思考慢提示 + 回答超时 */}
@@ -1038,6 +1037,8 @@ const styles = StyleSheet.create({
   chip: { paddingVertical: m.sm - m.xs, paddingHorizontal: m.md + m.xs, borderRadius: m.radiusPill, borderWidth: m.hairline },
   chipText: { fontSize: m.fontSm },
   mcpInput: { borderWidth: m.hairline, borderRadius: m.radiusSm, paddingVertical: m.sm, paddingHorizontal: m.md, fontSize: fs(m.fontSm), marginTop: 6 },
+  mcpInitBtn: { marginTop: 10, paddingVertical: m.sm + 2, borderRadius: m.radiusSm, alignItems: 'center', justifyContent: 'center' },
+  mcpInitBtnText: { color: '#fff', fontSize: fs(m.fontMd), fontWeight: '600', letterSpacing: 1 },
   settingBlock: { gap: m.sm },
   blockLabel: { fontSize: m.fontSm },
   swatches: { flexDirection: 'row', gap: m.sm },

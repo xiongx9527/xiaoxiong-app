@@ -12,6 +12,7 @@ const mockGetInitialURL = jest.fn(async () => null);
 
 jest.mock('react-native', () => ({
   Alert: { alert: (...args: unknown[]) => mockAlert(...args) },
+  AppState: { addEventListener: () => ({ remove: jest.fn() }) },
   Linking: {
     addEventListener: (...args: unknown[]) => mockAddEventListener(args[0] as string, args[1] as (mockEv: { url: string }) => void),
     getInitialURL: () => mockGetInitialURL(),
@@ -98,6 +99,15 @@ describe('requestOAuthLogin', () => {
     await flush();
     expect(mockOpenUrl).not.toHaveBeenCalled();
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('取消后进入冷却：紧接着再问不再弹框', () => {
+    requestOAuthLogin('查天气', 5);
+    buttons()[0].onPress(); // 取消 → 冷却 60s
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+    // 冷却期内下一句话：返回冷却提示，不弹框
+    expect(requestOAuthLogin('今天几号', 6)).toBe('oauth.cooldown');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
   });
 
   it('点「去授权」才打开浏览器，进行中不重复弹框，成功后回调 question+turnId', async () => {
