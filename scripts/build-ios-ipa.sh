@@ -56,6 +56,9 @@ fi
 # 否则会把 pod 的合法改动误判为不一致。改为普通同步写入。
 bash scripts/sync_app_config.sh
 
+# Xcode 26 / Swift 6 严格并发：patch expo-modules-jsi（幂等，npm ci 后需重打）
+bash scripts/patch-expo-jsi-concurrency.sh
+
 echo "==> [3/6] Archive（自动签名 + 自动登记已连接设备）"
 mkdir -p "$(dirname "$ARCHIVE")"
 xcodebuild clean archive \
