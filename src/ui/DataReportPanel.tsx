@@ -25,6 +25,12 @@ interface Props {
   /** 收缩态：显示小球（左侧，主题色）；由父组件控制 */
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  /** 统一弹框内高度占满父容器 */
+  fillHeight?: boolean;
+  /** 统一弹框内由外层指定宽度（横屏收窄时用） */
+  fillWidth?: number;
+  /** 独立页面里由顶部返回栏关闭，隐藏面板自带 ✕ */
+  hideClose?: boolean;
 }
 
 const CHART_COLORS = ['4f8cff', '9be8cd', 'ffb454', 'ff6b9d'];
@@ -379,11 +385,11 @@ function TableBlockView({ block, width }: { block: Extract<ReportBlock, { type: 
   );
 }
 
-export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse, collapsed, onToggleCollapse }: Props) {
+export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse, collapsed, onToggleCollapse, fillHeight, fillWidth, hideClose }: Props) {
   const { tokens: c } = useTheme();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   // 宽度占满屏宽（左右各留 12px），图表/表格都用满
-  const panelWidth = winWidth - 24;
+  const panelWidth = fillWidth ?? winWidth - 24;
   // chart-kit 的 x 轴标签画在图表高度底部之外，需留 ~24px 余量，否则被 panel 裁掉
   const chartHeight = Math.max(130, Math.min(190, Math.floor(winHeight * 0.24)));
   const canChart = payload.blocks.some(b => b.type === 'chart' && !!inferAxes(b.columns, b.rows));
@@ -417,7 +423,7 @@ export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse
   }
 
   const renderBlocks = (w: number, h: number) => (
-    <ScrollView nestedScrollEnabled style={styles.blocks}>
+    <ScrollView nestedScrollEnabled style={[styles.blocks, fillHeight && { flex: 1 }]}>
       {view === 'chart' && canChart ? payload.blocks.map((block, i) => {
         if (block.type === 'chart') {
           return <ChartBlockView key={i} block={block} chartType={chartType} width={w - 32} height={h} accentRgb={c.accentRgb} />;
@@ -460,7 +466,7 @@ export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse
 
   return (
     <>
-      <View style={[styles.panel, { width: panelWidth, maxHeight: Math.floor(winHeight * 0.36), backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
+      <View style={[styles.panel, { width: panelWidth, height: fillHeight ? '100%' : undefined, maxHeight: fillHeight ? undefined : Math.floor(winHeight * 0.36), backgroundColor: c.cardBg, borderColor: c.cardBorder }]}>
         <View style={styles.toolbar}>
           {/* 点标题栏收缩成小球（noCollapse 时禁用） */}
           {noCollapse ? (
@@ -470,7 +476,6 @@ export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse
           ) : (
             <TouchableOpacity style={styles.headToggle} onPress={onToggleCollapse} hitSlop={{ top: 8, bottom: 8, left: 0, right: 8 }}>
               <Text style={[styles.title, { color: c.text }]} numberOfLines={1}>{payload.title ?? t('card.dataReport')}</Text>
-              <Text style={[styles.toggleArrow, { color: c.textDim }]}>▾</Text>
             </TouchableOpacity>
           )}
           <View style={styles.toolbarActions}>
@@ -499,10 +504,12 @@ export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse
                 <Text style={[styles.toolText, { color: c.accent }]}>⛶</Text>
               </TouchableOpacity>
             </View>
-          {/* 关闭按钮：红色圆形，与 dataList 一致 */}
-          <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
-            <Text style={styles.closeText}>✕</Text>
-          </TouchableOpacity>
+          {/* 关闭按钮：红色圆形，与 dataList 一致（独立页面用顶部返回，隐藏它） */}
+          {hideClose ? null : (
+            <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
+              <Text style={styles.closeText}>✕</Text>
+            </TouchableOpacity>
+          )}
         </View>
         {renderBlocks(panelWidth, chartHeight)}
       </View>
@@ -568,7 +575,6 @@ const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 8 },
   headToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   title: { fontSize: 13, fontWeight: '600', flexShrink: 1 },
-  toggleArrow: { fontSize: 16, lineHeight: 18, width: 16, textAlign: 'center' },
   // 与 dataList / 设置页同款：红色圆形关闭按钮
   closeBtn: { width: 24, height: 24, borderRadius: 12, backgroundColor: 'rgba(220,53,69,0.9)', alignItems: 'center', justifyContent: 'center' },
   bubble: { position: 'absolute', top: 96, width: 44, height: 44, borderRadius: 22, borderWidth: 2, alignItems: 'center', justifyContent: 'center', zIndex: 10 },

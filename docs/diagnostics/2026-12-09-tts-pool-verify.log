@@ -1,0 +1,94 @@
+--------- beginning of main
+12-09 09:47:35.832 I/ReactNativeJS(14085): '[TTS-DIAG] TTS-STOP', 'epoch=0->1', 'pending=0'
+12-09 09:47:46.429 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 3, 'len=8', 'qEmpty=true', 'llm=false', 'phase=thinking'
+12-09 09:47:46.448 I/ReactNativeJS(14085): [CARD] 兜底=生成中 replyLen=8 ttsStatus='' events=7
+12-09 09:47:46.628 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 3, 'len=77', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:47:46.641 I/ReactNativeJS(14085): [CARD] 兜底=生成中 replyLen=85 ttsStatus='' events=8
+12-09 09:47:46.922 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 3, 'len=43', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:47:46.923 I/ReactNativeJS(14085): '[TTS-DIAG] llm-done', 'replyLen=132', 'qEmpty=false', 'phase=thinking'
+12-09 09:47:46.940 I/ReactNativeJS(14085): [TTS-STATUS] (空) → preparing via llmDone
+12-09 09:47:46.981 I/ReactNativeJS(14085): [TTS-STATUS] preparing → speaking via ttsStart
+12-09 09:47:51.305 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780868843-gveozu.wav'
+12-09 09:47:51.305 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=2', 'epoch=1', 'cur=1'
+12-09 09:47:51.513 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=2'
+12-09 09:48:07.719 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780872041-fgosmr.wav'
+12-09 09:48:07.720 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=1', 'epoch=1', 'cur=1'
+12-09 09:48:16.510 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780870291-n687gc.wav'
+12-09 09:48:16.510 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=0', 'epoch=1', 'cur=1'
+12-09 09:48:16.712 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=0'
+12-09 09:48:16.712 I/ReactNativeJS(14085): '[TTS-DIAG] speechDone', 'emitEnd=true', 'qEmpty=true', 'audio=false', 'phase=answering'
+12-09 09:48:16.713 I/ReactNativeJS(14085): [TTS-STATUS] speaking → done via ttsEnd
+12-09 09:48:26.677 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 5, 'len=10', 'qEmpty=true', 'llm=false', 'phase=thinking'
+12-09 09:48:26.955 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 5, 'len=115', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:48:26.983 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 5, 'len=12', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:48:27.070 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 5, 'len=32', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:48:27.071 I/ReactNativeJS(14085): '[TTS-DIAG] llm-done', 'replyLen=173', 'qEmpty=false', 'phase=thinking'
+12-09 09:48:27.089 I/ReactNativeJS(14085): [TTS-STATUS] done → preparing via llmDone
+12-09 09:48:27.111 I/ReactNativeJS(14085): [TTS-STATUS] preparing → speaking via ttsStart
+12-09 09:48:34.681 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=10'
+12-09 09:48:34.948 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=115'
+12-09 09:48:34.981 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=12'
+12-09 09:48:38.085 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=3'
+12-09 09:48:38.085 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 5, undefined, 'llm=false', 'phase=answering'
+12-09 09:48:42.780 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=2'
+12-09 09:48:42.781 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 5, undefined, 'llm=false', 'phase=answering'
+12-09 09:48:42.807 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=1'
+12-09 09:48:42.807 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 5, undefined, 'llm=false', 'phase=answering'
+12-09 09:48:49.213 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780910153-dr71fa.wav'
+12-09 09:48:49.213 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=0', 'epoch=1', 'cur=1'
+12-09 09:48:49.406 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=0'
+12-09 09:48:49.406 I/ReactNativeJS(14085): '[TTS-DIAG] speechDone', 'emitEnd=true', 'qEmpty=true', 'audio=false', 'phase=answering'
+12-09 09:48:49.407 I/ReactNativeJS(14085): [TTS-STATUS] speaking → done via ttsEnd
+12-09 09:48:59.517 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 7, 'len=19', 'qEmpty=true', 'llm=false', 'phase=thinking'
+12-09 09:48:59.901 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 7, 'len=100', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:49:00.297 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 7, 'len=36', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:49:00.299 I/ReactNativeJS(14085): '[TTS-DIAG] llm-done', 'replyLen=159', 'qEmpty=false', 'phase=thinking'
+12-09 09:49:00.320 I/ReactNativeJS(14085): [TTS-STATUS] done → preparing via llmDone
+12-09 09:49:00.341 I/ReactNativeJS(14085): [TTS-STATUS] preparing → speaking via ttsStart
+12-09 09:49:07.525 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=19'
+12-09 09:49:10.459 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=2'
+12-09 09:49:10.460 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 7, undefined, 'llm=false', 'phase=answering'
+12-09 09:49:29.545 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780946629-wg2oi3.wav'
+12-09 09:49:29.545 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=1', 'epoch=1', 'cur=1'
+12-09 09:49:36.694 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796780944118-3ekmez.wav'
+12-09 09:49:36.694 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=0', 'epoch=1', 'cur=1'
+12-09 09:49:36.897 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=0'
+12-09 09:49:36.897 I/ReactNativeJS(14085): '[TTS-DIAG] speechDone', 'emitEnd=true', 'qEmpty=true', 'audio=false', 'phase=answering'
+12-09 09:49:36.898 I/ReactNativeJS(14085): [TTS-STATUS] speaking → done via ttsEnd
+12-09 09:49:59.205 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 10, 'len=7', 'qEmpty=true', 'llm=false', 'phase=thinking'
+12-09 09:49:59.553 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 10, 'len=116', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:49:59.556 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 10, 'len=8', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:49:59.671 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 10, 'len=23', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:49:59.672 I/ReactNativeJS(14085): '[TTS-DIAG] llm-done', 'replyLen=158', 'qEmpty=false', 'phase=thinking'
+12-09 09:49:59.687 I/ReactNativeJS(14085): [TTS-STATUS] done → preparing via llmDone
+12-09 09:49:59.719 I/ReactNativeJS(14085): [TTS-STATUS] preparing → speaking via ttsStart
+12-09 09:50:07.211 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=7'
+12-09 09:50:07.563 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=116'
+12-09 09:50:08.931 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=3'
+12-09 09:50:08.931 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 10, undefined, 'llm=false', 'phase=answering'
+12-09 09:50:14.168 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=2'
+12-09 09:50:14.168 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 10, undefined, 'llm=false', 'phase=answering'
+12-09 09:50:16.640 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796781002024-cy5sjv.wav'
+12-09 09:50:16.641 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=1', 'epoch=1', 'cur=1'
+12-09 09:50:21.707 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796781002773-w8j2p8.wav'
+12-09 09:50:21.707 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=0', 'epoch=1', 'cur=1'
+12-09 09:50:21.906 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=0'
+12-09 09:50:21.907 I/ReactNativeJS(14085): '[TTS-DIAG] speechDone', 'emitEnd=true', 'qEmpty=true', 'audio=false', 'phase=answering'
+12-09 09:50:21.907 I/ReactNativeJS(14085): [TTS-STATUS] speaking → done via ttsEnd
+12-09 09:50:48.917 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 12, 'len=7', 'qEmpty=true', 'llm=false', 'phase=thinking'
+12-09 09:50:49.209 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 12, 'len=116', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:50:49.332 I/ReactNativeJS(14085): '[TTS-DIAG] speak', 12, 'len=38', 'qEmpty=false', 'llm=false', 'phase=thinking'
+12-09 09:50:49.333 I/ReactNativeJS(14085): '[TTS-DIAG] llm-done', 'replyLen=165', 'qEmpty=false', 'phase=thinking'
+12-09 09:50:49.348 I/ReactNativeJS(14085): [TTS-STATUS] done → preparing via llmDone
+12-09 09:50:49.367 I/ReactNativeJS(14085): [TTS-STATUS] preparing → speaking via ttsStart
+12-09 09:50:56.911 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=7'
+12-09 09:50:57.229 I/ReactNativeJS(14085): '[TTS-DIAG] synth-WS-FAIL->HTTP', '流式 TTS 建连超时', 'len=116'
+12-09 09:50:57.274 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=2'
+12-09 09:50:57.275 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 12, undefined, 'llm=false', 'phase=answering'
+12-09 09:51:01.774 I/ReactNativeJS(14085): '[TTS-DIAG] play-FAIL', undefined, 'left=1'
+12-09 09:51:01.774 I/ReactNativeJS(14085): '[TTS-DIAG] enqueue-FAIL', 12, undefined, 'llm=false', 'phase=answering'
+12-09 09:51:09.638 I/ReactNativeJS(14085): '[TTS-DIAG] audio-play-end', 'success=true', 'file=tts-stream-1796781053093-vpc65n.wav'
+12-09 09:51:09.638 I/ReactNativeJS(14085): '[TTS-DIAG] play-OK', 'left=0', 'epoch=1', 'cur=1'
+12-09 09:51:09.843 I/ReactNativeJS(14085): '[TTS-DIAG] allDone-timer', 'pending=0'
+12-09 09:51:09.844 I/ReactNativeJS(14085): '[TTS-DIAG] speechDone', 'emitEnd=true', 'qEmpty=true', 'audio=false', 'phase=answering'
+12-09 09:51:09.844 I/ReactNativeJS(14085): [TTS-STATUS] speaking → done via ttsEnd

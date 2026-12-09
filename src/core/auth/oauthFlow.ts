@@ -79,6 +79,7 @@ export function isOAuthAuthorizeTool(name: string | undefined): boolean {
 export function initOAuthLinkListener(): () => void {
   const callbackUrl = getOAuthCallbackUrl();
   const sub = Linking.addEventListener('url', ({ url }) => {
+    console.error('[Z3] url callback=', url.slice(0, 80), 'expect=', callbackUrl);
     if (!url.startsWith(callbackUrl)) return;
     const code = new URL(url).searchParams.get('code');
     const state = new URL(url).searchParams.get('state') ?? undefined;
@@ -188,8 +189,10 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       // 失败时弹提示：doOAuthLogin 是 fire-and-forget，返回值被吞，不主动弹用户永远看不到失败
       const fail = (msg: string): string => { Alert.alert(t('oauth.failedTitle'), msg); return msg; };
       // 0. 动态发现服务端 OAuth 工具名（不写死具体工具名/前缀）
+      console.error('[Z6] doOAuthLogin start');
       const authorizeTool = await findMcpTool('oauth_authorize_url');
       const exchangeTool = await findMcpTool('oauth_exchange_code');
+      console.error('[Z6] tools=', authorizeTool, exchangeTool);
       if (!authorizeTool || !exchangeTool) return fail(t('oauth.serviceUnavailable'));
 
       // 1. 拿授权地址（兼容信封 data / MCP content[0].text / 直接对象）
@@ -219,7 +222,9 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       });
 
       // 3. 打开浏览器
-      await Linking.openURL(authorizeUrl);
+      console.error('[Z6] openURL=', authorizeUrl.slice(0, 80));
+      try { await Linking.openURL(authorizeUrl); }
+      catch (e) { console.error('[Z6] openURL FAILED=', String(e)); return fail(t('oauth.getUrlFailed')); }
 
       // 4. 等用户授权回调
       let code: string;
@@ -239,6 +244,7 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
         return fail(t('oauth.credentialFailed'));
       }
       const token = typeof tokenInfo.access_token === 'string' ? tokenInfo.access_token : '';
+      console.error('[Z4] token ok=', !!token, 'len=', token.length, 'keys=', Object.keys(tokenInfo).join(','));
       oauthLog(`换token ok=${!!token} len=${token.length}`);
       if (!token) {
         console.error('[OAUTH-FAIL] 换token无access_token raw=', tokenRaw.slice(0, 300));
@@ -256,6 +262,7 @@ async function doOAuthLogin(question?: string, turnId?: number): Promise<string>
       oauthLog(`存完 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header} successHandler=${!!oauthSuccessHandler} turn=${turnId}`);
       oauthLog(`OK 回读 hasToken=${tokenState.hasToken} hdr=${tokenState.header}`);
       // 授权成功：通知上层自动续问（带 question + 发起轮 turnId）
+      console.error('[Z5] success handler q=', question?.slice(0, 12), 'hasHandler=', !!oauthSuccessHandler);
       if (question && oauthSuccessHandler) oauthSuccessHandler(question, turnId ?? -1);
       // 授权成功：弹提示（doOAuthLogin 是 fire-and-forget，返回值被吞，不弹用户看不到）
       // 延后到续问发起之后再弹，避免弹框抢占影响续问状态

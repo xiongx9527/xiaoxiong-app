@@ -9,6 +9,9 @@ import { sqlite } from '../core/storage/sqliteBridge';
 import { APP_ENV, APP_VERSION } from '../config';
 import { getLocale, onLocaleChange, setLocale, t, type Locale } from '../core/i18n';
 import { setTheme, useTheme, THEME_COLORS, type ThemeMode } from './theme';
+import { RangeSlider } from './RangeSlider';
+import { resetAllSettings } from '../core/resetConfig';
+import RNRestart from 'react-native-restart';
 import { getWakeConfig, setWakeConfig, onWakeConfigChange } from '../core/session/wakeConfig';
 import appConfig from '../../app.config.json';
 import { m } from './metrics';
@@ -309,7 +312,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
       <ScrollView contentContainerStyle={styles.content}>
         {/* 通用设置 */}
-        <Group {...groupProps(t('settings.groupCommon'), true)}>
+        <Group {...groupProps(t('settings.groupCommon'), false)}>
           <SettingRow label={t('settings.language')}>
             <View style={styles.chips}>
               {(['zh-CN', 'en-US'] as Locale[]).map(l => (
@@ -360,7 +363,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.fontColor')}>
+          {/* 5 个带色点的 chip 比「字体大小」宽，row 模式会挤掉左侧标题并换行；改 column 独占一行 */}
+          <SettingRow label={t('settings.fontColor')} column>
             <View style={styles.chips}>
               {FONT_COLOR_KEYS.map(key => {
                 const color = FONT_COLORS[key];
@@ -507,7 +511,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.vadMinSpeech')} hint={t('settings.vadMinSpeechHint')}>
+          {/* 6 个 chip 比其它行宽得多，row 模式会把 hint 挤成窄条换行十几行、卡片被撑巨大；改 column 独占一行 */}
+          <SettingRow label={t('settings.vadMinSpeech')} hint={t('settings.vadMinSpeechHint')} column>
             <View style={styles.chips}>
               {VAD_MIN_SPEECH_OPTIONS.map(ms => (
                 <TouchableOpacity key={ms} onPress={() => { void setVadConfig({ minSpeechMs: ms }).catch(() => undefined); }}
@@ -519,6 +524,80 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
+          <SettingRow label={t('settings.vadPauseSubmit')} hint={t('settings.vadPauseSubmitHint')} column>
+            <RangeSlider
+              min={200} max={3000} step={100}
+              lower={vad.pauseMs} upper={vad.submitMs}
+              onLowerChange={ms => { void setVadConfig({ pauseMs: ms }).catch(() => undefined); }}
+              onUpperChange={ms => { void setVadConfig({ submitMs: ms }).catch(() => undefined); }}
+              activeColor={tokens.accent}
+              lowerColor={tokens.accent}
+              upperColor="#ff8c42"
+              trackColor={tokens.border}
+            />
+            <View style={styles.rangeLabels}>
+              <Text style={[styles.rangeLabel, { color: tokens.accent }]}>{t('settings.vadPause', { n: String(vad.pauseMs) })}</Text>
+              <Text style={[styles.rangeLabel, { color: '#ff8c42' }]}>{t('settings.vadSubmit', { n: String(vad.submitMs) })}</Text>
+            </View>
+          </SettingRow>
+        </Group>
+
+        {/* MCP 配置 */}
+        <Group {...groupProps(t('settings.groupMcp'), false)}>
+          <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
+            <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.mcpUrl')}</Text>
+            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{t('settings.mcpUrlHint')}</Text>
+            {/* 下拉框：点框体展开选项（默认 + 服务端实例），选中即保存 */}
+            <TouchableOpacity
+              onPress={() => {
+                const next = !mcpPickerOpen;
+                setMcpPickerOpen(next);
+                if (next && mcpInstances.length === 0) {
+                  setMcpFetching(true);
+                  void fetchMcpInstances().then(list => {
+                    setMcpInstances(list);
+                    setMcpFetching(false);
+                    if (list.length === 0) Alert.alert(t('oauth.requested'), t('settings.mcpNoInstances'));
+                  });
+                }
+              }}
+              style={[styles.mcpInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}>
+              <Text style={{ color: mcpDraft ? tokens.text : tokens.textMuted, fontSize: fs(m.fontSm), flexShrink: 1 }}>
+                {mcpDraft || `${t('settings.mcpDefault')} ${getDefaultMcpPath()}`}
+              </Text>
+              <Text style={{ color: tokens.textDim, fontSize: fs(m.fontSm) }}>{mcpFetching ? t('settings.mcpFetching') : (mcpPickerOpen ? '▴' : '▾')}</Text>
+            </TouchableOpacity>
+            {mcpPickerOpen ? (
+              <View style={{ marginTop: 6, borderWidth: m.hairline, borderColor: tokens.cardBorder, borderRadius: m.radiusSm, padding: m.sm }}>
+                {/* 默认选项 */}
+                <TouchableOpacity
+                  onPress={() => { void setMcpUrl('').catch(() => undefined); setMcpDraft(''); setMcpPickerOpen(false); }}
+                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+                  <View style={{ flexShrink: 1 }}>
+                    <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{t('settings.mcpUseDefault')}</Text>
+                    <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{getDefaultMcpPath()}</Text>
+                  </View>
+                  {!mcpDraft ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
+                </TouchableOpacity>
+                {/* 服务端实例选项 */}
+                {mcpInstances.map(inst => {
+                  const path = buildMcpPathForInstance(inst.slug);
+                  return (
+                    <TouchableOpacity
+                      key={inst.slug}
+                      onPress={() => { void setMcpUrl(path).catch(() => undefined); setMcpDraft(path); setMcpPickerOpen(false); }}
+                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+                      <View style={{ flexShrink: 1 }}>
+                        <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>
+                        {inst.description ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{inst.description}</Text> : null}
+                      </View>
+                      {mcpDraft === path ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
         </Group>
 
         {/* 回答设置：思考慢提示 + 回答超时 */}
@@ -543,7 +622,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
               ))}
             </View>
           </SettingRow>
-          <SettingRow label={t('settings.llmTimeout')}>
+          {/* 6 个选项：row 模式会挤掉标题，改 column 独占一行 */}
+          <SettingRow label={t('settings.llmTimeout')} column>
             <View style={styles.chips}>
               {LLM_TIMEOUT_OPTIONS.map(ms => (
                 <TouchableOpacity key={ms} onPress={() => { void setLlmConfig({ llmTimeoutMs: ms }); }}
@@ -610,37 +690,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
           </SettingRow>
         </Group>
 
-        {/* 应用信息 */}
-        <Group {...groupProps(t('settings.appInfo'), false)}>
-          <SettingRow label={t('settings.appName')}>
-            <Text style={styles.infoText}>
-              {(appConfig as { environments?: Record<string, { displayName?: string }> }).environments?.[APP_ENV]?.displayName ?? appConfig.displayName}
-            </Text>
-          </SettingRow>
-          {APP_ENV !== 'pro' ? (
-            <SettingRow label={t('settings.envLabel')}>
-              <Text style={styles.infoText}>{APP_ENV === 'dev' ? '开发' : '测试'} ({APP_ENV})</Text>
-            </SettingRow>
-          ) : null}
-          <SettingRow label={t('settings.versionLabel')}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={styles.infoText}>{APP_VERSION}</Text>
-              {newVersionTag ? <Text style={styles.newVersionText}>{t('settings.newVersion')} {newVersionTag}</Text> : null}
-              {!newVersionTag && versionCheckResult === 'current' ? <Text style={styles.infoText}>{t('settings.versionCurrent')}</Text> : null}
-              {!newVersionTag && versionCheckResult === 'empty' ? <Text style={styles.infoText}>{t('settings.changelogEmpty')}</Text> : null}
-              {versionCheckResult === 'fail' ? <Text style={styles.newVersionText}>{t('settings.changelogFail')}</Text> : null}
-              <TouchableOpacity onPress={checkLatestVersion} disabled={checkingVersion} style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 8 }]}>
-                <Text style={[styles.chipText, chipText(false)]}>{checkingVersion ? t('settings.checkingVersion') : t('settings.checkVersion')}</Text>
-              </TouchableOpacity>
-            </View>
-          </SettingRow>
-          <SettingRow label={t('settings.changelog')}>
-            <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
-              <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
-            </TouchableOpacity>
-          </SettingRow>
-        </Group>
-
         {/* 账号与安全 */}
         <Group {...groupProps(t('settings.groupAccount'), false)}>
           <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
@@ -669,69 +718,11 @@ export function SettingsSheet({ visible, onClose }: Props) {
                   } },
                 ]);
               }}
-              style={[styles.chip, selectedChip(false)]}
+              style={[styles.chip, { borderColor: '#ff6b6b' }]}
             >
-              <Text style={[styles.chipText, chipText(false)]}>{t('settings.clearAuth')}</Text>
+              <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.clearAuth')}</Text>
             </TouchableOpacity>
           </SettingRow>
-        </Group>
-
-        {/* MCP 配置 */}
-        <Group {...groupProps(t('settings.groupMcp'), false)}>
-          <View style={[styles.row, styles.rowColumn, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}>
-            <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>{t('settings.mcpUrl')}</Text>
-            <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs), marginTop: 2 }}>{t('settings.mcpUrlHint')}</Text>
-            {/* 下拉框：点框体展开选项（默认 + 服务端实例），选中即保存 */}
-            <TouchableOpacity
-              onPress={() => {
-                const next = !mcpPickerOpen;
-                setMcpPickerOpen(next);
-                if (next && mcpInstances.length === 0) {
-                  setMcpFetching(true);
-                  void fetchMcpInstances().then(list => {
-                    setMcpInstances(list);
-                    setMcpFetching(false);
-                    if (list.length === 0) Alert.alert(t('oauth.requested'), t('settings.mcpNoInstances'));
-                  });
-                }
-              }}
-              style={[styles.mcpInput, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderColor: tokens.cardBorder, backgroundColor: tokens.bg }]}>
-              <Text style={{ color: mcpDraft ? tokens.text : tokens.textMuted, fontSize: fs(m.fontSm), flexShrink: 1 }}>
-                {mcpDraft || `${t('settings.mcpDefault')} ${getDefaultMcpPath()}`}
-              </Text>
-              <Text style={{ color: tokens.textDim, fontSize: fs(m.fontSm) }}>{mcpFetching ? t('settings.mcpFetching') : (mcpPickerOpen ? '▴' : '▾')}</Text>
-            </TouchableOpacity>
-            {mcpPickerOpen ? (
-              <View style={{ marginTop: 6, borderWidth: m.hairline, borderColor: tokens.cardBorder, borderRadius: m.radiusSm, padding: m.sm }}>
-                {/* 默认选项 */}
-                <TouchableOpacity
-                  onPress={() => { void setMcpUrl('').catch(() => undefined); setMcpDraft(''); setMcpPickerOpen(false); }}
-                  style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
-                  <View style={{ flexShrink: 1 }}>
-                    <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{t('settings.mcpUseDefault')}</Text>
-                    <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{getDefaultMcpPath()}</Text>
-                  </View>
-                  {!mcpDraft ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
-                </TouchableOpacity>
-                {/* 服务端实例选项 */}
-                {mcpInstances.map(inst => {
-                  const path = buildMcpPathForInstance(inst.slug);
-                  return (
-                    <TouchableOpacity
-                      key={inst.slug}
-                      onPress={() => { void setMcpUrl(path).catch(() => undefined); setMcpDraft(path); setMcpPickerOpen(false); }}
-                      style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
-                      <View style={{ flexShrink: 1 }}>
-                        <Text style={{ color: tokens.text, fontSize: fs(m.fontSm) }}>{inst.name}（{inst.slug}）</Text>
-                        {inst.description ? <Text style={{ color: tokens.textMuted, fontSize: fs(m.fontXs) }}>{inst.description}</Text> : null}
-                      </View>
-                      {mcpDraft === path ? <Text style={{ color: tokens.accent, fontSize: fs(m.fontSm) }}>✓</Text> : null}
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
         </Group>
 
         {/* 其他设置 */}
@@ -743,6 +734,88 @@ export function SettingsSheet({ visible, onClose }: Props) {
               trackColor={{ false: tokens.border, true: tokens.accent }}
               thumbColor={debug ? '#fff' : tokens.textMuted}
             />
+          </SettingRow>
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              onPress={() => {
+                Alert.alert(
+                  t('settings.restartApp'),
+                  t('settings.restartAppConfirm'),
+                  [
+                    { text: t('tool.openLinkCancel'), style: 'cancel' },
+                    {
+                      text: t('settings.restartApp'),
+                      onPress: () => {
+                        if (Platform.OS === 'ios') {
+                          // iOS release 下 RCTTriggerReloadCommandListeners 不生效，提示手动重启
+                          Alert.alert(t('settings.restartApp'), t('settings.resetRestart'));
+                        } else {
+                          RNRestart.restart();
+                        }
+                      },
+                    },
+                  ],
+                );
+              }}
+              style={[styles.resetBtn, styles.actionBtn]}
+            >
+              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.restartApp')}</Text>
+            </TouchableOpacity>
+            <View style={styles.actionDivider} />
+            <TouchableOpacity
+              onPress={() => {
+                Alert.alert(
+                  t('settings.resetDefault'),
+                  t('settings.resetConfirm'),
+                  [
+                    { text: t('tool.openLinkCancel'), style: 'cancel' },
+                    {
+                      text: t('settings.resetOk'),
+                      style: 'destructive',
+                      onPress: () => {
+                        void resetAllSettings().then(() => {
+                          Alert.alert(t('settings.resetDone'), t('settings.resetRestart'));
+                        }).catch(() => undefined);
+                      },
+                    },
+                  ],
+                );
+              }}
+              style={[styles.resetBtn, styles.actionBtn]}
+            >
+              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.resetDefault')}</Text>
+            </TouchableOpacity>
+          </View>
+        </Group>
+
+        {/* 应用信息 */}
+        <Group {...groupProps(t('settings.appInfo'), false)}>
+          <SettingRow label={t('settings.appName')}>
+            <Text style={styles.infoText}>
+              {(appConfig as { environments?: Record<string, { displayName?: string }> }).environments?.[APP_ENV]?.displayName ?? appConfig.displayName}
+            </Text>
+          </SettingRow>
+          <SettingRow label={t('settings.envLabel')}>
+            <Text style={styles.infoText}>
+              {t(APP_ENV === 'dev' ? 'settings.envDev' : APP_ENV === 'test' ? 'settings.envTest' : 'settings.envPro')} ({APP_ENV})
+            </Text>
+          </SettingRow>
+          <SettingRow label={t('settings.versionLabel')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={styles.infoText}>{APP_VERSION}</Text>
+              {newVersionTag ? <Text style={styles.newVersionText}>{t('settings.newVersion')} {newVersionTag}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'current' ? <Text style={styles.infoText}>{t('settings.versionCurrent')}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'empty' ? <Text style={styles.infoText}>{t('settings.changelogEmpty')}</Text> : null}
+              {versionCheckResult === 'fail' ? <Text style={styles.newVersionText}>{t('settings.changelogFail')}</Text> : null}
+              <TouchableOpacity onPress={checkLatestVersion} disabled={checkingVersion} style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 8 }]}>
+                <Text style={[styles.chipText, chipText(false)]}>{checkingVersion ? t('settings.checkingVersion') : t('settings.checkVersion')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.changelog')}>
+            <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
+              <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
+            </TouchableOpacity>
           </SettingRow>
         </Group>
 
@@ -777,6 +850,13 @@ const styles = StyleSheet.create({
   rowColumn: { flexDirection: 'column', alignItems: 'stretch', gap: m.md },
   rowLabel: { fontSize: m.fontSm, flexShrink: 0 },
   rowRight: { flexShrink: 0 },
+  resetBtn: { alignItems: 'center', paddingVertical: m.sm },
+  resetBtnText: { fontSize: m.fontSm, fontWeight: '600' },
+  actionRow: { flexDirection: 'row', alignItems: 'center', gap: m.sm },
+  actionBtn: { flex: 1 },
+  actionDivider: { width: 1, alignSelf: 'stretch', backgroundColor: 'rgba(255,255,255,0.15)', marginVertical: m.xs },
+  rangeLabels: { flexDirection: 'row', justifyContent: 'space-between' },
+  rangeLabel: { fontSize: 11 },
   chips: { flexDirection: 'row', gap: m.sm, flexWrap: 'wrap' },
   colorDotRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   colorDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)' },

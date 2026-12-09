@@ -41,6 +41,44 @@ describe('TTS 连接池借还', () => {
     expect(getTtsConnStats().busy).toBe(3);
   });
 
+  it('池子容量 6：6 段并行各借一条，不排队', async () => {
+    const conns = await Promise.all(Array.from({ length: 6 }, () => acquireTtsConn(cfg)));
+    expect(sockets.length).toBe(6);
+    expect(conns.every(c => c !== null)).toBe(true);
+    expect(getTtsConnStats().busy).toBe(6);
+    expect(getTtsConnStats().queued).toBe(0);
+    for (const c of conns) c!.release();
+  });
+
+  it('等待窗口 15s：5s 仍在排队，15s 后才返回 null', async () => {
+    jest.useFakeTimers();
+    try {
+      const conns = await Promise.all(Array.from({ length: 6 }, () => acquireTtsConn(cfg)));
+      expect(getTtsConnStats().queued).toBe(0);
+      const pending = acquireTtsConn(cfg);
+      expect(getTtsConnStats().queued).toBe(1);
+      jest.advanceTimersByTime(5000);
+      expect(getTtsConnStats().queued).toBe(1); // 5s 不再误判超时，仍在队列里等
+      jest.advanceTimersByTime(10000);
+      expect(await pending).toBeNull(); // 累计 15s 才超时返回 null
+      expect(getTtsConnStats().queued).toBe(0);
+      for (const c of conns) c!.release();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('排队上限 6：满 6 个后直接返回 null 走 HTTP 兜底', async () => {
+    const conns = await Promise.all(Array.from({ length: 6 }, () => acquireTtsConn(cfg)));
+    const waiting = Array.from({ length: 6 }, () => acquireTtsConn(cfg));
+    expect(getTtsConnStats().queued).toBe(6);
+    expect(await acquireTtsConn(cfg)).toBeNull(); // 队列满：直接 null
+    expect(getTtsConnStats().queued).toBe(6);     // 没再增加
+    for (const c of conns) c!.release();          // 逐个归还，等待队列依次拿到
+    expect((await Promise.all(waiting)).every(c => c !== null)).toBe(true);
+    expect(getTtsConnStats().queued).toBe(0);
+  });
+
   it('release 后再次 acquire 复用同一连接（不新建）', async () => {
     const c1 = await acquireTtsConn(cfg);
     expect(sockets.length).toBe(1);

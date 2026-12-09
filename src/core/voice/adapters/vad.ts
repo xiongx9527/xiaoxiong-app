@@ -38,10 +38,7 @@ export class SileroVad implements IVad {
   private noiseFloor = 0; // 自适应噪声基线（环境底噪）
   private voiceFrames = 0; // 连续超阈值帧数（确认语音开始）
   private bargeInMode = false; // 插话模式：播报期间提高阈值，过滤 TTS 残留回声
-  /** 停顿时间：静音这么久判定为「句内停顿」，继续攒音频、不提交。 */
-  private static readonly PAUSE_MS = 600;
-  /** 提交时间：静音这么久判定为「说完了」，定稿整句给 ASR/LLM。必须 > 停顿时间(600ms)。 */
-  private static readonly SUBMIT_MS = 1000;
+  // 停顿/提交时长已移到 vadConfig（pauseMs/submitMs，默认 800/1200），在下方实时读取，改配置即时生效
   /** 切段暂存 + 多段合并：切断的音频段先存这里，期间又开口就接回合并；到 SUBMIT_MS 才定稿。 */
   private pendingSegment: Int16Array[] = [];
   private mergeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -168,7 +165,7 @@ export class SileroVad implements IVad {
       this.silenceMs += chunkMs;
       // 静音 < PAUSE_MS：短停顿，只攒不切。
       // PAUSE_MS ≤ 静音 < SUBMIT_MS：切断（暂存 buffer），期间又开口会接回合并。
-      if (this.silenceMs >= SileroVad.PAUSE_MS && !this.mergeTimer) this.submitSegment();
+      if (this.silenceMs >= getVadConfig().pauseMs && !this.mergeTimer) this.submitSegment();
     }
     if (!isVoiced) {
       this.voiceFrames = 0;
@@ -177,7 +174,7 @@ export class SileroVad implements IVad {
     }
     // 静音超时后回到未说话状态（等待下一次高阈值确认）
     // 必须配对触发 speechEnd：否则上层 speechActive 卡 true → idleExit「还在吗」永不计时。
-    if (this.voiced && this.silenceMs >= SileroVad.SUBMIT_MS) {
+    if (this.voiced && this.silenceMs >= getVadConfig().submitMs) {
       this.voiced = false;
       if (this.buffer.length === 0 && this.pendingSegment.length === 0 && !this.mergeTimer) {
         this.silenceMs = 0;
@@ -211,7 +208,7 @@ export class SileroVad implements IVad {
     this.voiceFrames = 0;
     if (this.mergeTimer) clearTimeout(this.mergeTimer);
     // 从切断时刻到 SUBMIT_MS 还有 (SUBMIT_MS - silenceMs)，到点定稿
-    const remaining = Math.max(100, SileroVad.SUBMIT_MS - this.silenceMs);
+    const remaining = Math.max(100, getVadConfig().submitMs - this.silenceMs);
     this.mergeTimer = setTimeout(() => {
       this.mergeTimer = null;
       this.finalizeSegment();

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 统一安装入口：bash scripts/install.sh [ios|android|all] [iOS设备UDID]
+# 统一安装入口：bash scripts/install.sh [ios|android|all] [iOS设备UDID] [--build]
+# --build / -b（或 INSTALL_BUILD=1）：先构建再安装，一步到位；不传则只装已有产物
 # 支持 USB 与 Wi-Fi / 网络设备：
 #   iOS    : IOS_DEVICE_UDID（USB 或已配对的网络设备标识）、IOS_DEVICE_NAME（按名称匹配）
 #   Android: ANDROID_SERIAL（可为 IP:5555）、ANDROID_DEVICE_IP、INSTALL_WIRELESS=1（自动 tcpip）
@@ -8,13 +9,29 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PLATFORM="${1:-all}"
-IOS_UDID="${2:-${IOS_DEVICE_UDID:-}}"
+# 解析参数：--build/-b 表示先构建；其余位置参数依次为 平台、iOS 设备 UDID
+BUILD="${INSTALL_BUILD:-0}"
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --build|-b) BUILD=1 ;;
+    *) ARGS+=("$arg") ;;
+  esac
+done
+PLATFORM="${ARGS[0]:-all}"
+IOS_UDID="${ARGS[1]:-${IOS_DEVICE_UDID:-}}"
 IOS_NAME="${IOS_DEVICE_NAME:-}"
 WIRELESS="${INSTALL_WIRELESS:-0}"
 INSTALL_ENV="${APP_ENV:-dev}"
 INSTALL_VER="$(python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"
 INSTALL_SFX="$([[ "$INSTALL_ENV" == "pro" ]] && echo "" || echo "-$INSTALL_ENV")"
+
+# 需要先构建时，用与安装一致的环境构建（默认 dev），保证产物文件名对得上
+if [[ "$BUILD" == "1" ]]; then
+  case "$PLATFORM" in ios|android|all) ;; *) echo "用法：$0 [ios|android|all] [iOS设备UDID] [--build]" >&2; exit 2 ;; esac
+  echo "==> 先构建（$PLATFORM，环境=$INSTALL_ENV）"
+  APP_ENV="$INSTALL_ENV" bash scripts/build.sh "$PLATFORM"
+fi
 
 detect_ios_device() {
   xcrun xcdevice list 2>/dev/null | python3 -c '
@@ -96,15 +113,16 @@ install_android() {
   fi
 
   local serial="${ANDROID_SERIAL:-}"
-  local device_args=()
-  if [[ -n "$serial" ]]; then
-    if [[ "$serial" == *:* && "$WIRELESS" != "1" ]]; then
-      adb connect "$serial" >/dev/null 2>&1 || true
-    fi
-    device_args=(-s "$serial")
+  if [[ -n "$serial" && "$serial" == *:* && "$WIRELESS" != "1" ]]; then
+    adb connect "$serial" >/dev/null 2>&1 || true
   fi
   echo "安装 APK 到 Android 设备${serial:-（默认设备）}"
-  adb "${device_args[@]}" install -r "$apk"
+  # 不用空数组展开：macOS 自带 bash 3.2 在 set -u 下会把 "${arr[@]}" 当作未绑定变量
+  if [[ -n "$serial" ]]; then
+    adb -s "$serial" install -r "$apk"
+  else
+    adb install -r "$apk"
+  fi
 }
 
 case "$PLATFORM" in

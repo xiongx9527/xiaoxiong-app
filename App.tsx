@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Image, Modal, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, Image, Modal, PermissionsAndroid, Platform, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
@@ -13,8 +13,8 @@ import { installPlayers, stopPlayback } from './src/core/audio/playerSetup';
 import { warmSkillCache } from './src/core/ai/RnAiHandler';
 import { initOAuthLinkListener } from './src/core/auth/oauthFlow';
 import { restoreMcpOAuthToken } from './src/core/tools/mcpTool';
-import { DataReportPanel } from './src/ui/DataReportPanel';
-import { DataListPanel } from './src/ui/DataListPanel';
+import { DataDetailPage } from './src/ui/DataDetailPage';
+import { DataPeekBall } from './src/ui/DataPeekBall';
 import { startMic, stopMic, getMicStats } from './src/core/audio/micStream';
 import { getKwsStats } from './src/core/voice/adapters/sherpaKws';
 import { getVadStats, getVadDebug } from './src/core/voice/adapters/vad';
@@ -47,6 +47,23 @@ import { ChatCards } from './src/ui/ChatCards';
 import { SettingsSheet } from './src/ui/SettingsSheet';
 import { HistoryDrawer } from './src/ui/HistoryDrawer';
 import type { VoiceEvent, DataReportPayload, DataListPayload } from './src/core/voice/types';
+
+/** Android 麦克风是危险权限：依赖库只在 Manifest 声明，必须运行时请求，否则 KWS 没有音频输入、喊「你好小熊」没反应 */
+async function ensureMicPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  try {
+    const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
+      title: t('micPermission.title'),
+      message: t('micPermission.message'),
+      buttonNeutral: t('micPermission.later'),
+      buttonNegative: t('micPermission.deny'),
+      buttonPositive: t('micPermission.allow'),
+    });
+    return granted === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    return false;
+  }
+}
 
 /** 事件类型 → 界面阶段（speaking 已合并进 answering，播报进度由 ttsStatus 表达） */
 function phaseFromEvent(type: VoiceEvent['type']): string {
@@ -84,8 +101,34 @@ function App() {
   const [dataReport, setDataReport] = useState<DataReportPayload | null>(null);
   // 数据列表：skill 驱动的系统工具 show_data_list 触发（好价等侧边列表，title 由 skill 动态传入）
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
-  const [reportCollapsed, setReportCollapsed] = useState(false);
-  const [listCollapsed, setListCollapsed] = useState(false);
+  // 数据到达后先显示小圆球，点击才展开报表/列表弹框
+  const [dataPanelOpen, setDataPanelOpen] = useState(false);
+  // 小圆球 90s 无操作自动关闭，剩余秒数可见；打开详情页期间暂停，返回后重新计时
+  const DATA_PEEK_SECONDS = 90;
+  const [dataPeekRemaining, setDataPeekRemaining] = useState(DATA_PEEK_SECONDS);
+  const dataPeekTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const clearDataPeekTimer = () => {
+    if (dataPeekTimer.current) { clearInterval(dataPeekTimer.current); dataPeekTimer.current = null; }
+  };
+  useEffect(() => {
+    clearDataPeekTimer();
+    if ((dataReport || dataList) && !dataPanelOpen) {
+      setDataPeekRemaining(DATA_PEEK_SECONDS);
+      dataPeekTimer.current = setInterval(() => {
+        setDataPeekRemaining(prev => {
+          if (prev <= 1) {
+            clearDataPeekTimer();
+            setDataReport(null);
+            setDataList(null);
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return clearDataPeekTimer;
+  }, [dataReport, dataList, dataPanelOpen]);
+  const { width: winWidth } = useWindowDimensions();
   const [historyTick, setHistoryTick] = useState(0); // 一轮完成 → +1，通知历史侧栏刷新当前会话
   const [linkUrl, setLinkUrl] = useState<string | null>(null); // 系统工具 open_link：用户确认后打开的 WebView 链接
   // 定稿队列：ASR 识别定稿 → 入队 → 「我说」框依次显示 → 播报完成后出队（为插话排队打基础）
@@ -185,14 +228,12 @@ function App() {
     void loadApiKeyConfig().catch(() => undefined); // 加载 API Key 覆盖值
     void loadVoices().catch(() => undefined); // 加载系统 TTS 音色
     void loadVadConfig().catch(() => undefined); // 加载 VAD 配置
-    // 从后台（如 OAuth 跳浏览器）回前台：重新激活音频会话并让会话回 idle，
-    // 否则后台期间 ASR/采集状态可能卡住，回来后识别不了。KWS 一直在听，重新唤醒即可。
+    // 从后台（如 OAuth 跳浏览器）回前台：只重新激活音频会话。
+    // 不要在这里 interrupt()——会 abort 正在进行的 LLM 请求（AbortError → 想不出来）。
+    // KWS 一直在听，识别链路靠自身门控恢复，无需强制打断会话。
     const offAppState = AppState.addEventListener('change', state => {
       if (state !== 'active') return;
       void configureAudioSession({ category: 'playAndRecord', activate: true }).catch(() => undefined);
-      const s = built.current?.session;
-      if (!s || s.currentPhase === 'idle') return;
-      void s.interrupt().catch(() => undefined);
     });
     const off = onLocaleChange(() => {
       forceRender(n => n + 1);
@@ -211,13 +252,13 @@ function App() {
         const p = (e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null;
         setDataReport(p);
         setDataList(null); // 互斥：打开报表关掉数据列表
-        setReportCollapsed(false);
+        setDataPanelOpen(false); // 新数据到达：先收起弹框，只露小圆球
       }
       if (e.type === 'dataList') {
         const p = (e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null;
         setDataList(p);
         setDataReport(null); // 互斥：打开数据列表关掉报表
-        setListCollapsed(false);
+        setDataPanelOpen(false);
       }
       if (e.type === 'openLink') {
         const url = (e.metadata as { url?: string } | undefined)?.url;
@@ -325,19 +366,33 @@ function App() {
       if (disposed) return;
       forceRender(n => n + 1);
 
-      // 麦克风实时采集：16kHz 单声道 PCM 喂给 KWS/VAD（你好小熊唤醒）
-      void startMic((pcm) => instance?.session.feedAudio(pcm)).then(ok => {
-        if (!ok) setEvents(prev => [...prev, {
-          type: 'error', sessionId: instance!.session.id,
-          timestamp: Date.now(), error: new Error(t('error.micStart')),
-        }]);
-      });
+      // KWS 模型加载不依赖 mic 权限，先启动，避免权限弹框拖慢唤醒
       void instance.session.start().then(() => setDiag(`session✓ mic✓ kws✓`)).catch(err => {
         setDiag(`kws✗ ${(err as Error).message}`);
         setEvents(prev => [...prev, {
           type: 'error', sessionId: instance!.session.id,
           timestamp: Date.now(), error: err as Error,
         }]);
+      });
+
+      // 麦克风是危险权限：必须先拿到授权，否则 KWS 没有音频输入、唤醒无反应
+      void ensureMicPermission().then(granted => {
+        if (disposed) return;
+        if (!granted) {
+          setDiag('mic✗ 未授权');
+          setEvents(prev => [...prev, {
+            type: 'error', sessionId: instance!.session.id,
+            timestamp: Date.now(), error: new Error(t('error.micStart')),
+          }]);
+          return;
+        }
+        // 麦克风实时采集：16kHz 单声道 PCM 喂给 KWS/VAD（你好小熊唤醒）
+        void startMic((pcm) => instance?.session.feedAudio(pcm)).then(ok => {
+          if (!ok) setEvents(prev => [...prev, {
+            type: 'error', sessionId: instance!.session.id,
+            timestamp: Date.now(), error: new Error(t('error.micStart')),
+          }]);
+        });
       });
     });
 
@@ -413,13 +468,13 @@ function App() {
           const p = (e.metadata as { payload?: DataReportPayload } | undefined)?.payload ?? null;
           setDataReport(p);
           setDataList(null);
-          setReportCollapsed(false);
+          setDataPanelOpen(false);
           }
         if (e.type === 'dataList') {
           const p = (e.metadata as { payload?: DataListPayload } | undefined)?.payload ?? null;
           setDataList(p);
           setDataReport(null);
-          setListCollapsed(false);
+          setDataPanelOpen(false);
           }
         if (e.type === 'openLink') {
           const url = (e.metadata as { url?: string } | undefined)?.url;
@@ -593,22 +648,27 @@ function App() {
 
       <View style={styles.stage}>
         {debug ? <Text style={styles.debugText}>{diag}</Text> : null}
-        <VoiceOrb
-          phase={phase}
-          onPress={handleOrb}
-          recognizing={recognizing}
-          onStage={setOrbStage}
-          answering={phase === 'answering'}
-          speakingNow={speaking}
-        />
-        {/* 数据报表：光球下方展示（表格/图表/图片），新一轮 asr.final 自动清空 */}
-        {dataReport ? <DataReportPanel
-          payload={dataReport}
-          onClose={() => setDataReport(null)}
-          onSelectQuestion={(question) => { void built.current?.session.submitQuestion(question); }}
-          collapsed={reportCollapsed}
-          onToggleCollapse={() => setReportCollapsed(v => !v)}
-        /> : null}
+        <View style={styles.orbWrap}>
+          <VoiceOrb
+            phase={phase}
+            onPress={handleOrb}
+            recognizing={recognizing}
+            onStage={setOrbStage}
+            answering={phase === 'answering'}
+            speakingNow={speaking}
+          />
+          {/* 数据报表/列表到达后先露小圆球：贴屏幕最右、垂直在光球偏下，横竖屏都随屏宽计算 */}
+          {(dataReport || dataList) && !dataPanelOpen ? (
+            <DataPeekBall
+              isList={!!dataList}
+              remaining={dataPeekRemaining}
+              total={DATA_PEEK_SECONDS}
+              style={{ right: 12 - (winWidth - 148) / 2, bottom: 24 }}
+              onPress={() => setDataPanelOpen(true)}
+              onClose={() => { clearDataPeekTimer(); setDataReport(null); setDataList(null); }}
+            />
+          ) : null}
+        </View>
       </View>
 
       {/* 底部文字：生成/回答中显示 LLM 吐的字；听态/完成态只显示正在说的草稿。
@@ -620,14 +680,6 @@ function App() {
             : asrDraft}
         </Text>
       </View>
-
-      {/* 数据列表：skill 驱动 show_data_list 触发（好价等侧边列表）。追问已改为报表内嵌显示，不再用侧边列表。 */}
-      {dataList ? <DataListPanel
-        payload={dataList}
-        onClose={() => setDataList(null)}
-        collapsed={listCollapsed}
-        onToggleCollapse={() => setListCollapsed(v => !v)}
-      /> : null}
 
     </>
   );
@@ -670,6 +722,17 @@ function App() {
     <View style={[styles.page, { backgroundColor: c.bg }]}>
       {bgLayer}
       {screen}
+      {/* 数据报表 / 数据列表：点小圆球后打开详情页（与历史「查看数据详情」共用） */}
+      <DataDetailPage
+        visible={dataPanelOpen}
+        kind={dataReport ? 'report' : 'list'}
+        payload={dataReport ?? dataList}
+        onClose={() => setDataPanelOpen(false)} // 返回只收起页面，小球保留；点小球 × 才彻底关闭
+        onSelectQuestion={(question) => {
+          setDataReport(null); setDataList(null); setDataPanelOpen(false); // 追问前先关页面，避免挡住新一轮回答
+          void built.current?.session.submitQuestion(question);
+        }}
+      />
       {/* 系统工具 open_link：用户确认后 App 内 WebView 打开链接，顶部返回关闭 */}
       <Modal visible={!!linkUrl} animationType="slide" onRequestClose={() => setLinkUrl(null)}>
         <View style={[styles.linkHead, { backgroundColor: c.bg, borderColor: c.cardBorder }]}>
@@ -685,12 +748,14 @@ function App() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, paddingHorizontal: 18, paddingTop: 24, position: 'relative' },
-  historyDock: { position: 'absolute', left: 8, top: 80, zIndex: 5 },
+  historyDock: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 5 },
   header: { position: 'relative', height: 44 },
-  networkBanner: { position: 'absolute', left: '15%', width: '70%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
+  networkBanner: { position: 'absolute', left: '17%', width: '66%', top: 4, flexDirection: 'row', alignItems: 'center', gap: 12, borderWidth: 1, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12 },
   // 视觉缩到 36，但 left/top 各偏移 4 保持图标中心与原来 44 时一致；hitSlop 保证触控区仍 ≥60
-  gear: { position: 'absolute', left: 4, top: 4, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
+  // 与历史按钮对称：历史按钮距屏幕右缘 4dp；header 在 page padding 18 内，故 -14+18=4
+  gear: { position: 'absolute', left: -14, top: 4, width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
+  orbWrap: { position: 'relative', width: 148, height: 148, alignItems: 'center', justifyContent: 'center' },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },
   debugText: { position: 'absolute', left: 12, top: 20, width: 320, color: '#ff6b6b', fontSize: 9, textAlign: 'left', flexWrap: 'wrap' },
   statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, flexWrap: 'wrap' },

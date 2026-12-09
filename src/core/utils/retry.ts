@@ -8,6 +8,8 @@ export interface RetryOptions {
   baseDelayMs?: number;    // 退避基数，默认 500
   maxDelayMs?: number;     // 退避上限，默认 5000
   onAttempt?: (attempt: number, err: Error) => void;
+  /** 自定义是否重试；不提供时默认重试所有非 AbortError */
+  shouldRetry?: (err: Error) => boolean;
 }
 
 export async function withRetry<T>(
@@ -25,6 +27,7 @@ export async function withRetry<T>(
       last = e as Error;
       // AbortError 是上层主动取消（打断/超时），重试会重新发 LLM 请求→回复两遍、历史存两份
       if (last?.name === 'AbortError') throw last;
+      if (opts.shouldRetry && !opts.shouldRetry(last)) throw last;
       opts.onAttempt?.(attempt + 1, last);
       if (attempt < retries) {
         await new Promise<void>(r => setTimeout(() => r(), Math.min(max, base * Math.pow(2, attempt))));

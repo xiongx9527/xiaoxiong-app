@@ -61,7 +61,6 @@ export const FONT_COLORS: Record<string, string | null> = {
   warm: '#ffe8c8',    // 暖白
   mint: '#c8ffe8',    // 薄荷
   sky: '#c8e4ff',     // 天蓝
-  rose: '#ffd0e0',    // 粉
 };
 export const FONT_COLOR_KEYS = Object.keys(FONT_COLORS);
 

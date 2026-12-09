@@ -150,6 +150,7 @@ export async function playAudioFile(absPath: string): Promise<void> {
       s.play((success) => {
         if (currentSound === s) currentSound = null;
         try { s.release(); } catch { /* 已被 stopAudioFile 释放过 */ }
+        console.log('[TTS-DIAG] audio-play-end', 'success=' + success, 'file=' + absPath.split('/').pop());
         // 被 stop 中断（success=false）按正常结束处理，不当作错误
         if (success) resolve(); else resolve();
       });

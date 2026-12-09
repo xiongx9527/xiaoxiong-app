@@ -6,19 +6,25 @@
  * 文案统一走 i18n 字典（中英都有条目），工具内不做 isEn 三元。
  */
 import { z } from 'zod';
-import * as Location from 'expo-location';
+import { Location } from 'expo-location/next';
 import { t } from '../i18n';
+
+// next API 默认 provider 在 GMS 不可用时自动回退到 Android 原生 LocationManager，
+// 正好覆盖国内设备禁用 GMS 的情况；且 getPosition 自带缓存 + 超时，不会拖过 LLM 超时。
 
 export const LOCATION_TOOL_NAME = 'get_current_location';
 export const REVERSE_GEOCODE_TOOL_NAME = 'reverse_geocode';
 
-/** 取设备经纬度（失败返回 null）。 */
+/** 取设备经纬度（失败返回 null）。next API 内置 5 分钟缓存 + 5s 超时，避免拖过 LLM 超时 */
 async function getCoords(): Promise<{ latitude: number; longitude: number } | null> {
   try {
-    const perm = await Location.requestForegroundPermissionsAsync();
+    const perm = await Location.requestForegroundPermissions();
     if (!perm.granted) return null;
-    const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    return { latitude: pos.coords.latitude, longitude: pos.coords.longitude };
+    const pos = await Location.getPosition({ maxCachedAge: 300, timeout: 5 });
+    console.log('[LOCATION] next', pos ? 'ok' : 'null');
+    return pos
+      ? { latitude: pos.coordinates.latitude, longitude: pos.coordinates.longitude }
+      : null;
   } catch {
     return null;
   }
@@ -27,10 +33,10 @@ async function getCoords(): Promise<{ latitude: number; longitude: number } | nu
 /** 经纬度 → 可读地址（系统自带逆地理，无外部地图服务依赖）。 */
 async function reverseGeocode(lat: number, lng: number): Promise<string | null> {
   try {
-    const geo = await Location.reverseGeocodeAsync({ latitude: lat, longitude: lng });
+    const geo = await Location.reverseGeocode({ latitude: lat, longitude: lng });
     const a = geo[0];
     if (!a) return null;
-    return [a.city, a.district, a.street].filter(Boolean).join('') || a.region || null;
+    return a.city || a.name || a.formattedAddress || null;
   } catch {
     return null;
   }

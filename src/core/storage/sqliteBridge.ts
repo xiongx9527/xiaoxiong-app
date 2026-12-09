@@ -85,7 +85,7 @@ export const sqlite = {
   /** 所有会话列表：每个 session 最新一条的时间 + 首条用户问题作为标题 */
   listSessions: async (limit = 50): Promise<{ session_id: string; title: string; updated_at: number }[]> => {
     const rows = getDb().getAllSync<{ session_id: string; content: string; updated_at: number }>(`
-      SELECT c.session_id, c.content, c.updated_at
+      SELECT c.session_id, c.content, c.created_at AS updated_at
       FROM chat_history c
       INNER JOIN (
         SELECT session_id, MAX(id) AS max_id FROM chat_history GROUP BY session_id

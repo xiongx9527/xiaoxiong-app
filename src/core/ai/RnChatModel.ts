@@ -227,6 +227,7 @@ export class RnChatModel extends ChatModelBase {
     xhr.onload = () => {
       if (settled) return;
       if (xhr.status < 200 || xhr.status >= 300) {
+        console.error('[Z1] status=', xhr.status, 'body=', (xhr.responseText || '').slice(0, 350).replace(/\n/g, '\\n'));
         settled = true; queue.close(new Error(`LLM API ${xhr.status}`)); return;
       }
       consume(); // 处理最后一批
@@ -272,12 +273,16 @@ export class RnChatModel extends ChatModelBase {
     }
     // model 不传，沿用服务端全局 LLM 模型（硬编码模型名在 DashScope 下会 model_not_found）
     void modelName;
-    xhr.send(JSON.stringify({
-      messages,
-      stream: true, // 真流式 SSE
-      ...(tools ? { tools } : {}), // 工具 schema（AgentScope 传入，OpenAI 格式）
-      ...(isThinkEnabled() ? { think: true } : {}),
-    }));
+    // signal 已 aborted 时 onAbort 已 close queue 并 abort xhr，绝不能再 send——
+    // 否则 RN 抛「Request has not been opened」，被当成普通失败播「想不出来」。
+    if (!settled) {
+      xhr.send(JSON.stringify({
+        messages,
+        stream: true, // 真流式 SSE
+        ...(tools ? { tools } : {}), // 工具 schema（AgentScope 传入，OpenAI 格式）
+        ...(isThinkEnabled() ? { think: true } : {}),
+      }));
+    }
 
     // 边收边 yield；generator 的 return 值是累积的完整正文
     const modelRef = this;

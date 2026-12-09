@@ -41,7 +41,7 @@ interface Props {
   children: React.ReactNode;
 }
 
-export function SidePanel({ scene, style, title, onClose, children, inline = false, noCollapse = false, onToggleCollapse }: Props & { inline?: boolean; noCollapse?: boolean; onToggleCollapse?: () => void }) {
+export function SidePanel({ scene, style, title, onClose, children, inline = false, noCollapse = false, onToggleCollapse, hideClose = false }: Props & { inline?: boolean; noCollapse?: boolean; onToggleCollapse?: () => void; hideClose?: boolean }) {
   const { tokens: c } = useTheme();
   const resolved = resolveSceneStyle(scene, style);
   const [expanded, setExpanded] = useState(true);
@@ -57,8 +57,8 @@ export function SidePanel({ scene, style, title, onClose, children, inline = fal
       styles.panel,
       inline && styles.panelInline,
       {
-        width: expanded ? panelW : 120,
-        height: expanded ? panelH : 44,
+        width: inline ? '100%' : (expanded ? panelW : 120),
+        height: inline ? '100%' : (expanded ? panelH : 44),
         backgroundColor: c.cardBg, borderColor: c.cardBorder,
       },
     ]}>
@@ -77,10 +77,12 @@ export function SidePanel({ scene, style, title, onClose, children, inline = fal
             </Text>
           </TouchableOpacity>
         )}
-        {/* 与设置页背景图片删除按钮同款：红色圆形 ✕ */}
-        <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
-          <Text style={styles.closeText}>✕</Text>
-        </TouchableOpacity>
+        {/* 与设置页背景图片删除按钮同款：红色圆形 ✕（独立页面用顶部返回，隐藏它） */}
+        {hideClose ? null : (
+          <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }} style={styles.closeBtn}>
+            <Text style={styles.closeText}>✕</Text>
+          </TouchableOpacity>
+        )}
       </View>
       {expanded ? <View style={styles.content}>{children}</View> : null}
     </View>
@@ -98,7 +100,7 @@ const styles = StyleSheet.create({
     padding: 10,
     zIndex: 10,
   },
-  panelInline: { position: 'relative', right: undefined, top: undefined, width: '100%', height: undefined, maxHeight: '70%' },
+  panelInline: { position: 'relative', right: undefined, top: undefined },
   head: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
   headToggle: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
   headIcon: { width: 18, height: 18, borderRadius: 4 },

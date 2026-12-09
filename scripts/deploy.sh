@@ -1,21 +1,30 @@
 #!/usr/bin/env bash
-# 统一发布入口
-# 用法：bash scripts/deploy.sh [ios|android|all] [device|appstore|market|github] [dev|test|pro]
-# 第三个参数（或 DEPLOY_ENV）选环境，默认 pro；appstore/market 只允许 pro
+# 统一发布入口（仅发布渠道：github / appstore / 应用市场；装机请用 install）
+# 用法：bash scripts/deploy.sh [ios|android|all] [github|appstore|market] [dev|test|pro] [--build]
+# 第三个参数（或 DEPLOY_ENV）选环境，默认 dev；appstore/market 只允许 pro
+# --build / -b：强制构建（覆盖 DEPLOY_SKIP_BUILD=1）；发布默认本身就会构建
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PLATFORM="${DEPLOY_PLATFORM:-${1:-all}}"
-TARGET="${DEPLOY_TARGET:-${2:-device}}"
-ENV="${DEPLOY_ENV:-${3:-dev}}"
+# 解析参数：--build/-b 表示强制构建（覆盖 DEPLOY_SKIP_BUILD）；其余依次为 平台、目标、环境
 SKIP_BUILD="${DEPLOY_SKIP_BUILD:-0}"
+ARGS=()
+for arg in "$@"; do
+  case "$arg" in
+    --build|-b) SKIP_BUILD=0 ;;
+    *) ARGS+=("$arg") ;;
+  esac
+done
+PLATFORM="${DEPLOY_PLATFORM:-${ARGS[0]:-all}}"
+TARGET="${DEPLOY_TARGET:-${ARGS[1]:-github}}"
+ENV="${DEPLOY_ENV:-${ARGS[2]:-dev}}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
 case "$PLATFORM" in ios|android|all) ;; *) die "平台必须是 ios|android|all" ;; esac
-case "$TARGET" in device|appstore|market|github) ;; *) die "目标必须是 device|appstore|market|github" ;; esac
+case "$TARGET" in github|appstore|market) ;; *) die "目标必须是 github|appstore|market（装机请用 npm run install）" ;; esac
 case "$ENV" in dev|test|pro) ;; *) die "环境必须是 dev|test|pro" ;; esac
 if [[ "$TARGET" == "appstore" || "$TARGET" == "market" ]] && [[ "$ENV" != "pro" ]]; then
   die "appstore / market 目标只支持 pro 环境"
@@ -41,12 +50,6 @@ build_for() {
     android) bash scripts/build.sh android ;;
     all) bash scripts/build.sh all ;;
   esac
-}
-
-deploy_device() {
-  build_for "$PLATFORM"
-  echo "==> 安装到设备"
-  bash scripts/install.sh "$PLATFORM"
 }
 
 deploy_appstore() {
@@ -136,7 +139,6 @@ deploy_github() {
 }
 
 case "$TARGET" in
-  device) deploy_device ;;
   appstore) deploy_appstore ;;
   market) deploy_market ;;
   github) deploy_github ;;

@@ -36,6 +36,7 @@ function notifyTtsDone(): void {
   if (ttsDoneTimer) clearTimeout(ttsDoneTimer);
   ttsDoneTimer = setTimeout(() => {
     ttsDoneTimer = null;
+    console.log('[TTS-DIAG] allDone-timer', 'pending=' + pendingSegments);
     if (pendingSegments === 0) ttsPlaybackDone?.();
   }, 200);
 }
@@ -112,7 +113,10 @@ export class ApiTts implements ITts {
       if (this.cfg.voice) payload.voice = this.cfg.voice;
       xhr.send(JSON.stringify(payload));
     });
-    const f = new File(Paths.cache, `tts-${Date.now()}.wav`);
+    // 多段并行合成时，排队超时的几段会在同一毫秒走 HTTP 兜底：
+    // 文件名只带 Date.now() 会撞车、互相覆盖，导致后几段加载失败、播报断尾。
+    // 加随机后缀保证每段文件唯一（流式路径的 tts-stream-* 同理带时间戳+随机）。
+    const f = new File(Paths.cache, `tts-http-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.wav`);
     await writeAsStringAsync(f.uri, arrayBufferToBase64(bytes), { encoding: EncodingType.Base64 });
     return f.uri;
   }
@@ -127,8 +131,10 @@ export class ApiTts implements ITts {
     } catch (e) {
       // stop() 作废在途后不能走 HTTP 兜底，否则会把被打断的内容重新合成播出来
       if (ttsPoolGeneration() !== myPoolGen || (e as Error)?.message === 'TTS 已停止') {
+        console.log('[TTS-DIAG] synth-CANCELLED', (e as Error)?.message);
         throw new Error('TTS 已停止');
       }
+      console.log('[TTS-DIAG] synth-WS-FAIL->HTTP', (e as Error)?.message, 'len=' + text.length);
       return this.synthesizeHttp(text); // HTTP 兜底：WS 失败才用
     }
   }
@@ -163,10 +169,12 @@ export class ApiTts implements ITts {
       await playTask;
       // 只有真正播放成功才通知 done：失败时若也通知，UI 会误报「播报完成」
       pendingSegments--;
+      console.log('[TTS-DIAG] play-OK', 'left=' + pendingSegments, 'epoch=' + myEpoch, 'cur=' + this.epoch);
       ttsSegmentDone?.();
       notifyTtsDone();
     } catch (e) {
       pendingSegments--;
+      console.log('[TTS-DIAG] play-FAIL', (e as Error)?.message, 'left=' + pendingSegments);
       ttsSegmentDone?.();
       // 播放失败不通知 done，交给上层 speak() 的 catch 走兜底/失败态
       throw e;
@@ -175,6 +183,7 @@ export class ApiTts implements ITts {
 
   /** 终止一切：作废队列所有段 + 作废在途合成连接 + 停止当前播放 */
   async stop(): Promise<void> {
+    console.log('[TTS-DIAG] TTS-STOP', 'epoch=' + this.epoch + '->' + (this.epoch + 1), 'pending=' + pendingSegments);
     this.playing = false;
     this.epoch++;
     pendingSegments = 0;

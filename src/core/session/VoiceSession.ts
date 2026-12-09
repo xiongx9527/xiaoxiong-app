@@ -175,6 +175,8 @@ export class VoiceSession {
   /** 本轮报表/列表 payload（工具在 LLM 生成中 emit，随 assistant 回复一起落库） */
   private pendingMediaPayload: string | null = null;
   private ttsWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** LLM 仍在流式吐字：此时 TTS 队列暂时空不代表播报结束，不能提前 notifySpeechDone */
+  private llmStreamActive = false;
   /** 空闲退下状态机（独立监听「还在吗/退下」两段静音，统一 arm/cancel） */
   private readonly idleMonitor: IdleExitMonitor;
 
@@ -220,6 +222,9 @@ export class VoiceSession {
         // 打断时 onDone 不触发，音量永久卡在 0.5，连「我在」提示音都变小。
       },
       () => {
+        // LLM 还在吐字时队列可能暂时空（下一句还没 enqueue），200ms debounce 会误判播报结束。
+        // 此时不收尾；等 llmDone 时若队列已空会主动收尾。
+        if (this.llmStreamActive) return;
         this.notifySpeechDone(true); // 播报结束统一收尾
       },
       () => this.feedTtsWatchdog(), // 每段播完喂看门狗，多段串行不会误超时
@@ -763,15 +768,18 @@ export class VoiceSession {
     const gen = this.generation;
     const spoken = this.cleanForTts(text);
     lastSpokenText = spoken; // debug：记录最后一段实际送给 TTS 的文本
+    console.log('[TTS-DIAG] speak', gen, 'len=' + spoken.length, 'qEmpty=' + isTtsQueueEmpty(), 'llm=' + this.llmStreamActive, 'phase=' + this.phase);
     if (!spoken) return; // 全是 emoji/符号：不播报
     // 合成开始就喂狗：合成本身可达 7s+，多句串行时不该把下一段合成时间算进超时
     this.feedTtsWatchdog();
-    void this.components.tts.enqueue(spoken).catch(() => {
+    void this.components.tts.enqueue(spoken).catch((e) => {
+      console.log('[TTS-DIAG] enqueue-FAIL', gen, (e as Error)?.message, 'llm=' + this.llmStreamActive, 'phase=' + this.phase);
       // 不用系统 TTS 兜底（会与远程 TTS 队列剩余段叠加双声音）。
       // 不提示「播报出了问题」、不 emit error（用户明确不要失败提示）——静默处理。
       // 只有队列空了才收尾——多段播报时某段失败、后续段仍在播，
       // 提前收尾会让 phase 回 listening、文字被隐藏。用 emitEnd=true 避免 UI 标记 failed。
-      if (isTtsQueueEmpty() && this.phase === 'answering') this.notifySpeechDone(true);
+      // 同样要等 LLM 吐字结束：流式期间句间队列会暂时空，提前收尾会让后续文字不播。
+      if (isTtsQueueEmpty() && !this.llmStreamActive && this.phase === 'answering') this.notifySpeechDone(true);
     });
   }
 
@@ -1037,6 +1045,7 @@ export class VoiceSession {
     this.ttsFirstSegmentDone = false; // 新一轮：重置首段标记
     const onToken = (token: string) => {
       if (gen !== this.generation || this.phase === 'idle') return; // 结果已出/超时：丢弃迟到回调
+      this.llmStreamActive = true; // 流式生成中：TTS 队列暂时空不算播完
       buffer += token;
       if (this.phase === 'thinking') this.setPhase('answering'); // 首次吐字 → answering 阶段
       this.emit('llmDelta', token);
@@ -1075,7 +1084,10 @@ export class VoiceSession {
           ? this.runAiHandler(text, onToken, signal, gen)
           : llm!.generate(text, onToken, signal),
         {
-          retries: 0,
+          // 服务端偶发 502/500：请求未收到任何数据，重试一次安全；
+          // AbortError/TimeoutError 不重试（避免干等 2×45s、重复播报）
+          retries: 1,
+          shouldRetry: (e) => /^LLM API 5\d\d$/.test(e.message),
           onAttempt: (n, e) => this.emit('error', undefined, { error: e, phase: 'llm', attempt: n }),
         },
       );
@@ -1090,6 +1102,7 @@ export class VoiceSession {
           }, timeoutMs)),
         ]);
       } catch (e) {
+        console.error('[Z2LLM] name=', (e as Error).name, 'msg=', (e as Error).message?.slice(0, 180), 'text=', text.slice(0, 16));
         if ((e as Error).name === 'AbortError') throw e;
         // 超时或失败：标记本轮作废，丢弃迟到回调；中止底层请求；清掉慢提示（结果已出不再安抚）
         this.generation++;
@@ -1126,6 +1139,10 @@ export class VoiceSession {
         }
       }
       this.currentReply = reply; // 记住本轮播报文本，用于过滤播报声被识别成插话
+      this.llmStreamActive = false; // 吐字结束：后续 TTS 队列空即可收尾
+      console.log('[TTS-DIAG] llm-done', 'replyLen=' + reply.length, 'qEmpty=' + isTtsQueueEmpty(), 'phase=' + this.phase);
+      // 若最后几句已在 200ms debounce 期间被门控挡掉、且队列已空，这里主动收尾
+      if (isTtsQueueEmpty() && this.phase === 'answering') this.notifySpeechDone(true);
       this.emit('llmDone', reply);
       this.history.push({ role: 'assistant', content: reply });
       // 合并存一条：优先用逐句累积的完整文本（避免被 emit 截断的 reply 缺字），连同本轮 payload
@@ -1151,12 +1168,14 @@ export class VoiceSession {
         await withRetry(async () => { /* 播报由 onAudioChunk 事件驱动，留接口 */ }, { retries });
         // watchdog：距最后一段播完超过 ttsTimeoutMs 才算卡死；每段播完会重置
         this.feedTtsWatchdog();
-      } finally {
-        /* 统一思考慢提示在 notifySpeechDone 时才停，播报期间继续累加 */
-      }
+    } finally {
+      this.llmStreamActive = false; // 异常/中断兜底，避免播报完成回调被永久门控
+      /* 统一思考慢提示在 notifySpeechDone 时才停，播报期间继续累加 */
+    }
       // 播报期间的音频门控统一由 TTS 回调（notifyTtsStart→ducking）处理，
       // 不再用 paused——paused 设置太晚（LLM 按句播放时就已出声），会漏掉播报声。
     } catch (err) {
+      console.error('[Z2] name=', (err as Error).name, 'msg=', (err as Error).message?.slice(0, 150), 'text=', text.slice(0, 12));
       if ((err as Error).name !== 'AbortError') {
         this.emit('error', undefined, { error: err as Error });
       }
@@ -1217,9 +1236,15 @@ export class VoiceSession {
     const arm = () => {
       this.ttsWatchdog = setTimeout(() => {
         if (this.phase !== 'answering') return;
+        // LLM 还在流式吐字：句与句之间 TTS 队列会暂时空（下一段还没 enqueue），
+        // 此时 stop() 会 epoch++ 作废后续所有段——文字继续显示却再也不播，就是「中途断了」。
+        // 生成期间一律不算卡死，重新喂狗。
+        console.log('[TTS-DIAG] watchdog-fire', 'audio=' + isAudioPlaying(), 'qEmpty=' + isTtsQueueEmpty(), 'llm=' + this.llmStreamActive, 'phase=' + this.phase);
+        if (this.llmStreamActive) { arm(); return; }
         // 还在播声音、或还有段在途（慢合成）→ 不是卡死，重新喂狗，不要 stop 掐掉播报
         if (isAudioPlaying() || !isTtsQueueEmpty()) { arm(); return; }
-        // 队列空且没声音但 phase 还卡 answering = 真卡死，兜底清理
+        // LLM 已结束、队列空且没声音但 phase 还卡 answering = 真卡死，兜底清理
+        console.log('[TTS-DIAG] watchdog-KILL');
         void this.components.tts.stop();
         this.notifySpeechDone(false);
       }, ttsTimeoutMs);
@@ -1228,6 +1253,7 @@ export class VoiceSession {
   }
 
   notifySpeechDone(emitEnd = true): void {
+    console.log('[TTS-DIAG] speechDone', 'emitEnd=' + emitEnd, 'qEmpty=' + isTtsQueueEmpty(), 'audio=' + isAudioPlaying(), 'phase=' + this.phase);
     this.answeringActive = false; // 回答流程结束，之后才允许「还在吗/退下」
     if (this.ttsWatchdog) { clearTimeout(this.ttsWatchdog); this.ttsWatchdog = null; }
     // 播报结束时尾音仍在空气中：延长静默窗 + 延迟清除比对基准，避免把自己的声音识别成用户指令

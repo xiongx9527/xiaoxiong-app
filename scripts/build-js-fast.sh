@@ -10,17 +10,23 @@ ARCHIVE="${IOS_ARCHIVE_PATH:-$ROOT/build/ios/$SCHEME.xcarchive}"
 APP="$ARCHIVE/Products/Applications/$SCHEME.app"
 [[ -d "$APP" ]] || { echo "找不到已归档的 .app，请先完整构建一次：npm run build:ios:ipa" >&2; exit 1; }
 
-echo "==> [1/4] 生成 JS bundle"
+echo "==> [1/5] 生成 JS bundle"
 BUNDLE_DIR="$ROOT/build/ios/fast-bundle"
 rm -rf "$BUNDLE_DIR" && mkdir -p "$BUNDLE_DIR"
 npx react-native bundle --platform ios --dev false --entry-file index.js \
   --bundle-output "$BUNDLE_DIR/main.jsbundle" --assets-dest "$BUNDLE_DIR/assets" >/dev/null
 
-echo "==> [2/4] 复制 .app 并替换 bundle"
+echo "==> [2/5] 编译 Hermes 字节码（完整构建的 .app 里是字节码，不能直接塞纯 JS）"
+HERMESC="$ROOT/node_modules/hermes-compiler/hermesc/osx-bin/hermesc"
+[[ -x "$HERMESC" ]] || HERMESC="$(find "$ROOT/node_modules/hermes-compiler/hermesc" -type f -name 'hermesc' -perm -u+x 2>/dev/null | head -1 || true)"
+[[ -n "$HERMESC" && -x "$HERMESC" ]] || { echo "找不到 hermesc，请确认 hermes-compiler 已安装" >&2; exit 1; }
+"$HERMESC" -emit-binary -out "$BUNDLE_DIR/main.hbc" "$BUNDLE_DIR/main.jsbundle" >/dev/null 2>&1
+
+echo "==> [3/5] 复制 .app 并替换 bundle"
 TMP="$ROOT/build/ios/fast-payload"
 rm -rf "$TMP" && mkdir -p "$TMP"
 cp -a "$APP" "$TMP/$SCHEME.app"
-cp "$BUNDLE_DIR/main.jsbundle" "$TMP/$SCHEME.app/main.jsbundle"
+cp "$BUNDLE_DIR/main.hbc" "$TMP/$SCHEME.app/main.jsbundle"
 # 复制资源（图片等）
 if [ -d "$BUNDLE_DIR/assets" ]; then
   cp -a "$BUNDLE_DIR/assets/." "$TMP/$SCHEME.app/" 2>/dev/null || true
@@ -49,8 +55,11 @@ if [[ "$OVERRIDE_BID" == "1" ]]; then
   python3 - "$APP_ENV" <<'PYEOF'
 import json, sys
 p = 'app.json'
+env = sys.argv[1]
+c = json.load(open('app.config.json'))
 d = json.load(open(p))
-d['env'] = sys.argv[1]
+d['env'] = env
+d['displayName'] = c.get('environments', {}).get(env, {}).get('displayName') or c.get('displayName', d.get('displayName', ''))
 open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
 PYEOF
   echo "    完整覆盖 -> $TARGET_BUNDLE_ID / $TARGET_SCHEME ($APP_ENV)"
@@ -82,14 +91,17 @@ PYEOF
   python3 - "$APP_ENV" <<'PYEOF'
 import json, sys
 p = 'app.json'
+env = sys.argv[1]
+c = json.load(open('app.config.json'))
 d = json.load(open(p))
-d['env'] = sys.argv[1]
+d['env'] = env
+d['displayName'] = c.get('environments', {}).get(env, {}).get('displayName') or c.get('displayName', d.get('displayName', ''))
 open(p, 'w').write(json.dumps(d, ensure_ascii=False, indent=2) + '\n')
 PYEOF
   echo "    保持归档身份 -> $ARCHIVED_BID ($APP_ENV)"
 fi
 
-echo "==> [3/4] 重新签名"
+echo "==> [4/5] 重新签名"
 IDENTITY="${IOS_SIGN_IDENTITY:-Apple Development: 348953327@qq.com (MTRVN85Z2Q)}"
 TEAM="${IOS_TEAM_ID:-Z2T699MM6K}"
 # framework 保持原签名（archive 里已正确签名，不要 --deep 重复签）
@@ -114,7 +126,7 @@ else
   codesign --force --sign "$IDENTITY" --timestamp=none "$TMP/$SCHEME.app/$SCHEME"
 fi
 
-echo "==> [4/4] 打包 IPA"
+echo "==> [5/5] 打包 IPA"
 IPA_DIR="${IOS_EXPORT_DIR:-$ROOT/build/ios/export}"
 mkdir -p "$IPA_DIR"
 APP_VERSION="$(python3 -c 'import json;print(json.load(open("app.config.json"))["version"])')"

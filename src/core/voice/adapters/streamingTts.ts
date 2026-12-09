@@ -111,7 +111,7 @@ export async function synthesizeStreamingTts(
       ascii('data', 36); wv.setUint32(40, pcm.length, true);
       wav.set(pcm, 44);
 
-      const f = new File(Paths.cache, `tts-stream-${Date.now()}.wav`);
+      const f = new File(Paths.cache, `tts-stream-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.wav`);
       void writeAsStringAsync(f.uri, bytesToBase64(wav.buffer), { encoding: EncodingType.Base64 })
         .then(() => { ttsConnState = 'ready'; resolve(f.uri); })
         .catch((e) => { ttsConnState = 'failed'; reject(e); });
@@ -125,7 +125,10 @@ export async function synthesizeStreamingTts(
       }
     }, TTS_TIMEOUT_MS);
     const openTimer = setTimeout(() => {
-      if (!started && !settled) { settled = true; clearTimeout(timer); invalidate(); reject(new Error('流式 TTS 建连超时')); }
+      if (!started && !settled) {
+        console.log('[TTS-DIAG] openTimer-FIRE', taskId, 'readyState=' + ws.readyState, 'started=' + started);
+        settled = true; clearTimeout(timer); invalidate(); reject(new Error('流式 TTS 建连超时'));
+      }
     }, OPEN_TIMEOUT_MS);
 
     const taskId = nextTtsTaskId();
@@ -139,9 +142,21 @@ export async function synthesizeStreamingTts(
         },
       }));
     };
-    // 复用的连接已 OPEN：直接发；新建连接等 onopen
-    if (ws.readyState === WebSocket.OPEN) sendRunTask();
-    else ws.onopen = sendRunTask;
+    // CLOSED（3）：连接已被服务端关闭，别干等一个永不会触发的 onopen 8s，立即失败走 HTTP 兜底。
+    // 复用连接已 OPEN（数值 1）就直接发；新建连接（CONNECTING=0）等 onopen。不依赖 WebSocket.OPEN 常量。
+    if (ws.readyState === 3) {
+      console.log('[TTS-DIAG] conn-CLOSED', taskId);
+      settled = true; clearTimeout(timer); clearTimeout(openTimer); invalidate();
+      reject(new Error('TTS 连接已关闭'));
+      return;
+    }
+    if (ws.readyState === 1 || ws.readyState === WebSocket.OPEN) {
+      console.log('[TTS-DIAG] run-task-reuse', taskId, 'readyState=' + ws.readyState);
+      sendRunTask();
+    } else {
+      console.log('[TTS-DIAG] wait-onopen', taskId, 'readyState=' + ws.readyState, 'OPEN=' + WebSocket.OPEN);
+      ws.onopen = sendRunTask;
+    }
 
     ws.onmessage = (ev: WebSocketMessageEvent) => {
       const data = ev.data;
@@ -149,9 +164,13 @@ export async function synthesizeStreamingTts(
         let msg: { header?: { action?: string; task_id?: string; error_code?: string; error_message?: string } };
         try { msg = JSON.parse(data); } catch { return; }
         // 复用连接：严格按 task_id 过滤上一轮迟到的消息
-        if (msg.header?.task_id && msg.header.task_id !== taskId) return;
+        if (msg.header?.task_id && msg.header.task_id !== taskId) {
+          console.log('[TTS-DIAG] msg-drop', msg.header.task_id, 'want=' + taskId, msg.header.action);
+          return;
+        }
         const action = msg.header?.action;
         if (action === 'task-started') {
+          console.log('[TTS-DIAG] task-started', taskId, 'readyState=' + ws.readyState);
           started = true;
           ttsConnState = 'synthesizing';
           clearTimeout(openTimer);
@@ -168,6 +187,7 @@ export async function synthesizeStreamingTts(
             reject(new Error(msg.header?.error_message || msg.header?.error_code || '流式 TTS 失败'));
           }
         } else if (action === 'task-finished') {
+          console.log('[TTS-DIAG] task-finished', taskId);
           ttsConnState = 'ready';
           finishWithAudio();
         }

@@ -3,7 +3,7 @@
  *
  * 服务端 /voice/v1/ws/inference 是长连接、可复用（duplex）：task-finished / task-failed
  * 都不关连接，可用新 task_id 连续发下一个 run-task。但 duplex 是「信道全双工」，不是并发
- * 多 task——同一连接同一时刻只能跑一个 task。ApiTts 多段并行合成，所以用 N=3 连接池。
+ * 多 task——同一连接同一时刻只能跑一个 task。ApiTts 多段并行合成，所以用 N=6 连接池。
  *
  * 合成逻辑与消息处理完全在原版 streamingTts.ts 里（已验证），本模块只提供连接对象，
  * 借出时清掉旧 handler，归还时标记 idle 供下次复用。
@@ -11,8 +11,12 @@
 import { getApiKey } from '../../../config';
 import type { ApiEndpointConfig } from '../../../config';
 
-const POOL_SIZE = 3;
-const ACQUIRE_TIMEOUT_MS = 5000;
+// LLM 一次可吐 5 段（实测），池子小于段数就会排队超时→走 HTTP 兜底→断尾；留 1 条余量。
+const POOL_SIZE = 6;
+// 冷握手 + 长文本合成可能 >5s，5s 太短会误判超时误走兜底；15s 给足等待，仍不至于无限等。
+const ACQUIRE_TIMEOUT_MS = 15000;
+// 排队上限（与池子容量一致）：超出直接返回 null 走 HTTP 兜底，避免极端多段无限堆积。
+const MAX_WAITERS = 6;
 const IDLE_CLOSE_MS = 60000; // 连接空闲 60s 主动关，避免服务端空闲断开竞态
 
 export type TtsConnState = 'idle' | 'connecting' | 'synthesizing' | 'ready' | 'failed';
@@ -73,15 +77,23 @@ class TtsConnPool {
     return `${base}/ws/inference${key ? `?api_key=${encodeURIComponent(key)}` : ''}`;
   }
 
-  /** 借一条连接：优先空闲 → 未达上限新建 → 排队（超时返回 null 走 HTTP 兜底） */
+  /** 借一条连接：优先空闲 → 未达上限新建 → 排队（队列满/超时返回 null 走 HTTP 兜底） */
   async acquire(api: ApiEndpointConfig): Promise<PooledConn | null> {
     const url = this.url(api);
     while (this.free.length) {
       const c = this.free.pop()!;
-      if (c.url === url && c.phase === 'idle') return this.lease(c);
-      this.destroy(c);
+      // 服务端可能已关闭连接（readyState=3 CLOSED），而 lease 清掉了 onclose，客户端并不知情。
+      // 借出前必须确认连接还 OPEN（数值 1），否则借出去只会干等永不会触发的 onopen → 8s 建连超时。
+      if (c.url === url && c.phase === 'idle' && c.ws.readyState === 1) return this.lease(c);
+      this.destroy(c); // 死连接销毁，继续找下一条
+    }
+    // all 里非 busy 的死连接（建连失败/服务端关闭）也清掉，避免占着池子名额
+    for (const c of [...this.all]) {
+      if (c.phase !== 'busy' && c.ws.readyState === 3) this.destroy(c);
     }
     if (this.all.size < this.max) return this.lease(this.newConn(url));
+    // 队列已满：直接返回 null 走 HTTP 兜底，不让等待者无限堆积。
+    if (this.waiters.length >= MAX_WAITERS) return null;
     return new Promise<PooledConn | null>((resolve) => {
       const timer = setTimeout(() => {
         this.waiters = this.waiters.filter(w => w !== give);

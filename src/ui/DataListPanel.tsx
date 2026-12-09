@@ -23,9 +23,11 @@ interface Props {
   /** 收缩态：右侧小球（暖橙 + 列表图标），与报表小球样式区分 */
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  /** 独立页面里由顶部返回栏关闭，隐藏面板自带 ✕ */
+  hideClose?: boolean;
 }
 
-export function DataListPanel({ payload, onClose, onSelect, inline, noCollapse, collapsed, onToggleCollapse }: Props) {
+export function DataListPanel({ payload, onClose, onSelect, inline, noCollapse, collapsed, onToggleCollapse, hideClose }: Props) {
   const { tokens: c } = useTheme();
   // Hooks 必须在任何条件 return 之前调用（否则 collapse 切换时 hooks 数量变化会导致 React 崩溃）
   const [copiedLink, setCopiedLink] = useState<string | null>(null);
@@ -62,6 +64,7 @@ export function DataListPanel({ payload, onClose, onSelect, inline, noCollapse, 
     <SidePanel
       inline={inline}
       noCollapse={noCollapse}
+      hideClose={hideClose}
       onToggleCollapse={onToggleCollapse}
       scene={payload.scene}
       style={payload.style}

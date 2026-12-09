@@ -70,7 +70,8 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - **Android**：`asset:/sounds/<file>` 可用（`react-native-sound` 用 `assets.openFd` 读取）。
 - **iOS**：**绝不能**把 `asset:/` 路径传给 `RNSound.prepare`——iOS 用 `NSURL` 解析这个非法 scheme 会在原生层抛 `NSException`（`getCharacters:range:` 越界），直接 SIGABRT 崩溃，且不是回调 error，`tryNext` 兜底接不住。iOS 只用 `${Paths.bundle.uri}/sounds/<file>` 和 `${Paths.bundle.uri}/assets/assets/sounds/<file>`。
 - `candidatePaths()` 已用 `Platform.OS === 'android'` 控制 `asset:/` 候选；新增提示音或候选路径时保持这个隔离。
-- 诊断音效问题：release 包里 `console.log` 不转发到 syslog，用 `console.error`（`idevicesyslog` 里按 `JSERR` 搜）才能看到 JS 日志。
+- **Android 快构重打包必须保持 mp3 为 STORED**（2026-12-08 实测）：`build-android-fast.sh` 若用 `zipfile.ZipFile(tmp, 'w', ZIP_DEFLATED)` 重打包，会把 release 包里 STORED 的 mp3 压成 Deflate；`react-native-sound` 走 `AssetManager.openFd()` 只能读未压缩条目，结果所有提示音 `LOAD-ERR -1` 静默不播。脚本已改为 `writestr(item, data)` 沿用原 `compress_type`，并对 `assets/sounds/*.mp3` 强制 `ZIP_STORED`（即使源包已被旧版压坏也能自纠正）。验证：`unzip -v apk | grep sounds/greeting_zh.mp3` 应显示 Stored，`compress_type=0`。
+- 诊断音效问题：release 包里 `console.log` 不转发到 syslog，用 `console.error`（`idevicesyslog` 里按 `JSERR` 搜）才能看到 JS 日志；Android 可用 `adb logcat | grep ReactNativeJS` 看临时加的 `console.log`。
 
 ## 背景图与缩略图（2026-12-06）
 
@@ -92,7 +93,12 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 实现约定：
 
 - **ASR**（`src/core/voice/adapters/streamingAsr.ts`）：单连接多轮。每轮 `startTurn()` 发新 `run-task` + 等 task-started；中断用 `abortTurn()` 不关连接；`finish()` 幂等；`task-finished` 只在 `finish()` 在途时上报，靠 `task_id` + turnGen 隔离上一轮迟到消息。插话 `transcribeSegment()` 仍用独立实例，严禁主实例调用。
-- **TTS**（`src/core/voice/adapters/ttsConnPool.ts`）：N=3 连接池保留多段并行合成。每段借一条连接，`task-finished` 后 `release()` 归还；失败/超时走 `invalidate()`（关连接，因为服务端仍可能迟到推帧）；`ApiTts.stop()` 调 `invalidateTtsPool()` 作废在途。`streamingTts.ts` 是薄包装。
+- **TTS**（`src/core/voice/adapters/ttsConnPool.ts`）：N=6 连接池保留多段并行合成（2026-12-09 从 3 调到 6）。每段借一条连接，合成完成后 `release()` 归还；失败/超时走 `invalidate()`（关连接，因为服务端仍可能迟到推帧）；`ApiTts.stop()` 调 `invalidateTtsPool()` 作废在途。`streamingTts.ts` 是薄包装。
+  - **懒创建 + 空闲回收，不是常驻 6 条**：`POOL_SIZE=6` 只是上限，`acquire()` 里只有 `all.size < 6` 才 `newConn(url)`，来几段并发就开几条（最多 6）。`release()` 归还时若有等待者就 FIFO 直接转交，否则标记 idle 放回 `free` 并挂 60s 空闲定时器（`IDLE_CLOSE_MS`），60s 没人用就 `destroy()` 关掉。没有"核心/常驻连接数"，`stop()` 调 `invalidateAll()` 立即全关。
+  - **排队上限与超时**：池子占满时进 `waiters` 队列（FIFO），`ACQUIRE_TIMEOUT_MS=15000`（原 5s 太短，冷握手 + 长文本合成常 >5s，会误判超时误走兜底）；另加 `MAX_WAITERS=6` 硬上限——排队满 6 个后 `acquire()` 直接返回 `null` 走 HTTP 兜底，不让等待者无限堆积。
+  - **播报断尾根因（2026-12-09）**：一次 LLM 吐 5 段并行，旧池子 3 → 2 段排队 5s 超时 → 走 HTTP 兜底 → 两段兜底 WAV 用 `Date.now()` 同名互相覆盖 → `play-FAIL` 断尾。三处修复：池子 3→6（5 段不排队）、超时 5s→15s、兜底临时文件名加随机后缀（`tts-http-*` / `tts-stream-*`）。诊断日志 `[TTS-DIAG]` 留在代码里（release 不转发 console.log，Android 用 `adb logcat | grep ReactNativeJS` 看）。
+  - **"前面的都不播报/从中间开始"（2026-12-09 二/三轮实测）**：池子扩到 6 后不再排队超时，但新一轮复用上一轮归还的连接时前几段全部 `synth-WS-FAIL->HTTP '流式 TTS 建连超时'` → HTTP 兜底 `play-FAIL`，听感是「从中间开始播报」甚至整轮不播。日志实锤：`wait-onopen ... readyState=3 ... OPEN=1`、`openTimer-FIRE ... readyState=3, started=false`。**根因**：服务端会主动关闭长连接（`readyState=3` CLOSED），而 `lease()` 清掉 `onclose`，客户端不知情，死连接一直留在 `free` 池被复用；借出后等一个永不会触发的 onopen → 8s 超时。`WebSocket.OPEN` 常量本身正常（=1），不是常量问题。**修复**：`acquire()` 借出前校验 `ws.readyState === 1`，非 OPEN 直接 `destroy` 重建，并清理 `all` 里非 busy 的死连接；`streamingTts.ts` 对 CLOSED 立即失败走兜底，不再干等 8s。诊断日志 `run-task-reuse / wait-onopen / conn-CLOSED / task-started / msg-drop / openTimer-FIRE`。教训：连接池必须校验归还连接是否存活，不能只依赖 `onclose` 回调（会被 lease 清掉）。
+    - **验证结果（2026-12-09）**：修复后连测 6 轮（09:56~10:00，段数 2/5/5/5/3/1）全部 `play-OK` + `speechDone`，0 个 `play-FAIL` / `openTimer-FIRE` / `synth-WS-FAIL->HTTP`；日志全部 `readyState=0`（新建），证明死连接被正确销毁重建。日志：`docs/diagnostics/2026-12-09-tts-closed-fix-verify.log`。代价：连接不再跨轮复用（服务端会主动关），每轮新建握手约 0.3~0.5s，可接受。
 - **VoiceSession**：`ensureStreamingAsr()` 连接活着就复用、死了才重建；各入口用 `openAsrTurn(force?)`；成功定稿只 `finish()` 不 close；HTTP 兜底保留独立实例。
 - TTS 改动涉及音量红线（WAV 头重写、淡入淡出逻辑必须保持原样），改完确认播报音量正常。
 
@@ -124,7 +130,7 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 ## 版本与更新说明（2026-12-06）
 
 - 版本号在 `app.config.json` 的 `version`（手动改）。GitHub 仓库 `xiongx9527/xiaoxiong-app` 已设为 **public**（匿名可访问 Releases API）。
-- 设置页「应用信息」组：环境（仅 dev/test 显示）、版本、更新说明。版本行有「获取最新版本」按钮，手动检查 GitHub Release，有新版本显示标记。
+- 设置页「应用信息」组：环境、版本、更新说明。**环境行始终显示**（dev/test/pro 都显示，文案走 i18n `settings.envDev/envTest/envPro`），pro 显示「正式 (pro)」。`APP_ENV` 来自 `src/config/index.ts` import 的 `app.json`，快构前必须按 `APP_ENV` 写回 `app.json`，否则 iOS 快构留下的 pro 会混进 dev 包。版本行有「获取最新版本」按钮，手动检查 GitHub Release，有新版本显示标记。
 - 更新说明弹窗拉 `https://api.github.com/repos/xiongx9527/xiaoxiong-app/releases`，**pro 只显示正式版、dev/test 只显示 prerelease**（环境隔离）。
 - `npm run deploy -- <平台> github [dev|test|pro]`：tag 按环境加后缀——pro `v1.0.0`、dev `v1.0.0-dev`、test `v1.0.0-test`（后两者 `--prerelease`）。`GITHUB_TAG` 可覆盖基础 tag。
 
@@ -135,38 +141,62 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - 超时数据抢救：`RnChatModel` 在 abort/ontimeout 回调调 `rescue()`，把 `xhr.responseText` 未解析部分 + `lineBuffer` 残留半行解析入队；`VoiceSession` 超时 catch 等最多 1.5s 让 rescue 数据吐完再存历史，保证数据完整。
 - 闲聊不误触发问数：`matchSkillsByText` 要求 ≥2 个 bigram 重合（之前 1 个就命中）；systemPrompt 加闲聊兜底（直接回答不调工具/不读 skill）。
 
-## 统一构建 / 安装脚本
+## 构建 / 安装 / 发布 / 撤销脚本
 
 ```bash
-npm run build -- ios|android|all       # 默认 all
-npm run install -- ios|android|all     # 默认 all，支持 USB 与 Wi-Fi
-npm run deploy -- ios|android|all device [dev|test|pro]  # 构建 + 安装（环境可选，默认 dev）
-npm run deploy -- ios github dev               # dev 版发 GitHub（预发布 tag v1.0.0-dev）
-npm run deploy:appstore                        # App Store Connect
-npm run deploy:market                          # Android 应用市场（AAB）
-npm run deploy:github                          # GitHub Release
+# 构建（full 完整构建；fast 仅重打 JS 并编译 Hermes 字节码，需先完整构建过一次）
+npm run build -- ios|android|all [full|fast]   # 默认 all + full，也可用 --mode=fast
+npm run build:fast -- android                  # 等价于 build -- android fast
+npm run build:ios:fast                         # 等价于 build -- ios fast
+npm run build:android:fast                     # 等价于 build -- android fast
+
+# 装机（语义是 install，不要用 deploy 装机）
+npm run install -- ios|android|all             # 默认 all，支持 USB 与 Wi-Fi
+npm run install:build -- android               # 构建 + 装机一步到位（默认 dev）
+
+# 发布（github 支持 dev/test/pro；appstore / market 仅 pro）
+npm run deploy -- ios|android|all github [dev|test|pro]  # 默认 dev，tag 按环境隔离
+npm run deploy:build -- android github dev             # 强制构建 + 发布（覆盖 DEPLOY_SKIP_BUILD）
+npm run deploy -- ios appstore pro
+npm run deploy -- android market pro
+npm run deploy:appstore                         # App Store Connect
+npm run deploy:market                           # Android 应用市场
+npm run deploy:github                           # GitHub Release
+
+# 撤销 / 回滚（高风险，默认要求输入 yes；--dry-run 只预览，不执行真实操作）
+npm run unpublish -- github [tag] [--dry-run] [--yes]   # 删 GitHub Release + 本地/远端 git tag
+npm run unpublish -- appstore [tag] [--dry-run]         # 平台 API 限制，给指引；可配 ASC_UNPUBLISH_URL
+npm run unpublish -- market [tag] [--dry-run]           # 可配各市场 UNPUBLISH_URL
+npm run rollback -- ios|android|all github|appstore|market [tag] [--dry-run] [--yes]  # 从 Release 下载旧产物重发
 ```
 
 底层脚本：
 
-- `scripts/build.sh [ios|android|all]`：统一构建入口，分发到 `build-ios-ipa.sh` / `build-android-apk.sh`
-- `scripts/install.sh [ios|android|all] [iOS设备UDID]`：iOS 用 `devicectl`（USB 或已配对 Wi-Fi 设备；`IOS_DEVICE_UDID` / `IOS_DEVICE_NAME` 指定）；Android 用 `adb`，支持 `ANDROID_SERIAL=IP:5555`、`ANDROID_DEVICE_IP` 或 `INSTALL_WIRELESS=1` 自动 tcpip
-- `scripts/deploy.sh [ios|android|all] [device|appstore|market|github] [dev|test|pro]`：发布入口，第三个参数（或 `DEPLOY_ENV`）选环境，**默认 dev**，Release 构建。`appstore` / `market` 只允许 pro；`device` / `github` 三个环境都可以。`appstore` 需要 `APPSTORE_API_KEY_ID` / `APPSTORE_ISSUER_ID`；`market` 需要 `ANDROID_KEYSTORE` 等正式签名变量；支持多市场，`ANDROID_MARKET=google-play,huawei,xiaomi` 逗号分隔，每个市场可用 `ANDROID_MARKET_<大写名>_UPLOAD_URL` / `_TOKEN` 单独配置，或用 `ANDROID_MARKET_UPLOAD_URL` / `ANDROID_MARKET_TOKEN` 通用配置；Google Play 走 `GOOGLE_PLAY_JSON_KEY` + fastlane。
+- `scripts/build.sh [ios|android|all] [full|fast]`：统一构建入口。full（默认）分发到 `build-ios-ipa.sh` / `build-android-apk.sh`；fast 分发到 `build-js-fast.sh`（iOS）/ `build-android-fast.sh`（Android），重打 JS 后**必须编译成 Hermes 字节码**（release 包内 bundle 是 Hermes，直接塞纯 JS 会崩），复用已有原生包，需先完整构建过一次。也可用 `--mode=fast`。快构用的 `hermesc` 来自 `hermes-compiler`，已在 devDependencies 显式声明 `260318099.0.5`（与 RN 0.88.1 传递依赖同版本，npm 会去重）。
+- `scripts/build-android-fast.sh`：Android 快构，构建前按 `APP_ENV` 写回 `app.json` 的 `env`/`displayName`（避免环境错乱），JS 经 `hermesc -emit-binary` 编译后替换 APK 内 `assets/index.android.bundle`，音频按 `raw/assets_sounds_X` → `assets/sounds/X` 映射替换并重打包为**STORED**（否则提示音全不播，见「静态提示音资源」），再重新签名（本地用 debug.keystore，正式发布可用 `ANDROID_KEYSTORE_*`）。release 包启用了资源缩减，图片被混淆成 `res/-B.png`，**新增/修改图片资源无法按名替换，必须 full 构建**
+- `scripts/install.sh [ios|android|all] [iOS设备UDID] [--build]`：iOS 用 `devicectl`（USB 或已配对 Wi-Fi 设备；`IOS_DEVICE_UDID` / `IOS_DEVICE_NAME` 指定）；Android 用 `adb`，支持 `ANDROID_SERIAL=IP:5555`、`ANDROID_DEVICE_IP` 或 `INSTALL_WIRELESS=1` 自动 tcpip。`--build` / `-b`（或 `INSTALL_BUILD=1`）先构建再装，构建环境跟安装一致（默认 dev），不传则只装已有产物
+- `scripts/deploy.sh [ios|android|all] [github|appstore|market] [dev|test|pro] [--build]`：**仅发布入口**（不装机；装机用 `install.sh`），默认目标 `github`，第三个参数（或 `DEPLOY_ENV`）选环境，**默认 dev**，Release 构建。`--build` / `-b` 强制构建（覆盖 `DEPLOY_SKIP_BUILD=1`）；发布默认本身就会构建。`appstore` / `market` 只允许 pro；`github` 三个环境都可以。`appstore` 需要 `APPSTORE_API_KEY_ID` / `APPSTORE_ISSUER_ID`；`market` 需要 `ANDROID_KEYSTORE` 等正式签名变量；支持多市场，`ANDROID_MARKET=google-play,huawei,xiaomi` 逗号分隔，每个市场可用 `ANDROID_MARKET_<大写名>_UPLOAD_URL` / `_TOKEN` 单独配置，或用 `ANDROID_MARKET_UPLOAD_URL` / `ANDROID_MARKET_TOKEN` 通用配置；Google Play 走 `GOOGLE_PLAY_JSON_KEY` + fastlane。
   - **GitHub 发布按环境隔离**：tag 自动加环境后缀——pro=`v1.0.0`（正式 Release），dev=`v1.0.0-dev`、test=`v1.0.0-test`（标记 `--prerelease`）；`GITHUB_TAG` 可覆盖基础 tag。需已登录 `gh`。这与 App 内更新说明的环境隔离对应（pro 看正式版，dev/test 看预发布）。可用 `DEPLOY_SKIP_BUILD=1` 复用已有产物。
+- `scripts/unpublish.sh [github|appstore|market] [tag] [--dry-run] [--yes]`：撤销发布。github 完全自动化（删 Release + 本地/远端 tag）；appstore / market 因平台无公开下架 API，默认给出手动指引，可通过 `ASC_UNPUBLISH_URL` / `ANDROID_MARKET_<市场>_UNPUBLISH_URL` 接入自定义下架接口。默认要求交互确认，`--yes` 跳过确认，`--dry-run` 只预览。
+- `scripts/rollback.sh [ios|android|all] [github|appstore|market] [tag] [--dry-run] [--yes]`：从 GitHub Release 下载指定 tag 的产物，复制到 build 目录后用 `DEPLOY_SKIP_BUILD=1` 重新发布。Release 中没有对应平台产物会警告跳过。
 
-也可以直接调用单端脚本：`npm run build:ios:ipa`、`npm run build:android:apk`、`npm run install:ios`、`npm run install:android`。
+也可以直接调用单端脚本：`npm run build:ios:ipa`、`npm run build:android:apk`、`npm run install:ios`、`npm run install:android`、`npm run install:build:ios`、`npm run install:build:android`、`npm run unpublish:github`。
+
+注意：`npm run build:ios` / `npm run build:android` 是历史命令，只把 bundle 打到 `/tmp`（不产出 ipa/apk）；完整打包请用 `build:ios:ipa` / `build:android:apk`。`deploy:appstore` / `deploy:market` 已内置 `pro`（这两个目标只允许 pro），`deploy` / `deploy:github` 默认 dev。
 
 **iOS 打包安装优先用快构**（务必先看这条，别默认走完整构建）：
-- 日常只改 JS / 资源（含 MCP、国际化、oauth 等）时，`npm run build:js:fast -- --install` 一步打包+安装，实测约 13s + 21s。该脚本只重打 JS bundle 塞进 `build/ios/xiaoxiongApp.xcarchive` 里已有的 `.app`，跳过 xcodebuild。
+- 日常只改 JS / 资源（含 MCP、国际化、oauth 等）时，`npm run build -- ios fast` 或 `npm run build:ios:fast` 一步打包，`--install` 可由 `build:js:fast -- --install` 完成，实测约 13s + 21s。脚本重打 JS 后**编译成 Hermes 字节码**再替换 `build/ios/xiaoxiongApp.xcarchive` 里已有 `.app` 的 `main.jsbundle`（完整构建的 .app 里是字节码，塞纯 JS 会崩），跳过 xcodebuild。
 - 仅当**原生代码或原生配置变了**（如 native 模块、podspec、`Info.plist`、签名、`app.config.json`）才走完整构建 `SKIP_POD_INSTALL=1 npm run build:ios:ipa`（实测 7 分钟，完整重编所有 Pods），再 `ios-deploy -b build/ios/export/xiaoxiongApp-<版本>[-<环境>].ipa -i 9b1d0ccbaa83186e870714982b75822a21035075`。
 - 判断能否用快构：对比 `build/ios/xiaoxiongApp.xcarchive` 的归档时间之后有没有原生代码提交；只有 JS 提交就直接用快构。快构前提是归档 `.app` 存在且原生未变。
-- **三环境共存（需先解签名约束）**：改 bundle id 必须有**对应环境的 provisioning profile**（Apple 签名，本地改不了）。快构只换 JS、不跑 xcodebuild，无法生成新 profile——若强行改 bundle id 会装不上（`0xe8008015: A valid provisioning profile for this executable was not found`）。
-  - **默认快构保持归档原生身份**：脚本从 `embedded.mobileprovision` 读出归档实际 bundle id，并把 `app.json` 的 `env` 校正为对应环境，bundle id / 显示名 / scheme / 签名都跟归档走，只换 JS bundle。这样日常秒级快构始终可安装。
+- **三环境共存（需先解签名约束）**：改 bundle id 必须有**对应环境的 provisioning profile**（Apple 签名，本地改不了）。快构只换 JS bundle（Hermes 字节码）、不跑 xcodebuild，无法生成新 profile——若强行改 bundle id 会装不上（`0xe8008015: A valid provisioning profile for this executable was not found`）。
+  - **默认快构保持归档原生身份**：脚本从 `embedded.mobileprovision` 读出归档实际 bundle id，并把 `app.json` 的 `env` 校正为对应环境，bundle id / 显示名 / scheme / 签名都跟归档走，只换 JS bundle（Hermes 字节码）。这样日常秒级快构始终可安装。
   - **要三环境同机共存**：先在 Xcode → Settings → Accounts 登录 Apple ID（团队 `Z2T699MM6K`），让 Xcode 能自动生成各 bundle id 的 profile；然后对每个环境跑一次完整构建 `APP_ENV=dev|test SKIP_POD_INSTALL=1 npm run build:ios:ipa` 生成带对应 profile 的归档；之后 `IOS_OVERRIDE_BUNDLE_ID=1 APP_ENV=dev npm run build:js:fast -- --install` 才会覆盖成 `.dev` 并安装成功。注意切换归档会覆盖上一份，三环境要同时装需各自保留归档。
   - 归档 `.app` 初次完整构建时是 pro 的；快构不跑 `config:sync`。**两端统一环境必须显式传同一个 `APP_ENV`**——Android 完整构建默认 dev，快构默认跟随归档，曾因此两端包名不一致。
 - **OAuth redirect_uri 按环境隔离（规范方案）**：服务端 `oauth_authorize_url(redirect_uri)` 与 `oauth_exchange_code(code, redirect_uri)` 均接受且要求 redirect_uri 一致（2026-12-07 MCP 文档更新）。客户端 `getOAuthCallbackUrl()` 按 `APP_ENV` 生成 `xiaoxiongapp-{env}://oauth/callback`，两处工具调用都传它——不要改回客户端改写 URL 的猜测方案。Android scheme 由 `sync_app_config.py` 按 `APP_ENV` 写 `AndroidManifest.xml`。
-- **MCP 端点可在设置页配置**：`app.config.json` 里 `mcp.path`（如 `/mcp/`）是路径，**host 取 API_BASE**（所有 ASR/LLM/TTS 共用），不要写完整 URL。`src/core/mcpConfig.ts` 持久化覆盖 path（AsyncStorage），留空=使用默认；设置页「MCP 配置」组可填 path / 用「获取实例」拉 `GET /mcp/instances` 选实例（自动拼 `/mcp/{slug}/`）/ 保存重连。`config/index.ts` 构造 `config.mcp.url = API_BASE + path`（兼容外部注入的完整 url）。`initRemoteMcp` 用 url 字符串检测变化并自动重建会话（不要用 cfg 对象引用做幂等判断，每轮是新对象）。客户端目前只实现 Streamable HTTP，SSE 未实现。
-- **API Key 在设置页配置**：`src/core/apiKeyConfig.ts` 存 SecureStore（敏感信息不落明文 AsyncStorage），留空=使用编译时注入的默认值。设置页「账号与安全」组可填 API Key + 清除授权（OAuth token）。`getApiKey()` 优先读运行时覆盖值，改完对所有接口即时生效。
+- **MCP 端点可在设置页配置**：`app.config.json` 里 `mcp.path`（如 `/mcp/`）是路径，**host 取 API_BASE**（所有 ASR/LLM/TTS 共用），不要写完整 URL。`src/core/mcpConfig.ts` 持久化覆盖 path（AsyncStorage），留空=使用默认；设置页「MCP配置」组可填 path / 用「获取实例」拉 `GET /mcp/instances` 选实例（自动拼 `/mcp/{slug}/`）/ 保存重连。`config/index.ts` 构造 `config.mcp.url = API_BASE + path`（兼容外部注入的完整 url）。`initRemoteMcp` 用 url 字符串检测变化并自动重建会话（不要用 cfg 对象引用做幂等判断，每轮是新对象）。客户端目前只实现 Streamable HTTP，SSE 未实现。
+- **API Key 在设置页配置**：`src/core/apiKeyConfig.ts` 存 SecureStore（敏感信息不落明文 AsyncStorage），留空=使用编译时注入的默认值。设置页「账号安全」组可填 API Key + 清除授权（OAuth token）。`getApiKey()` 优先读运行时覆盖值，改完对所有接口即时生效。
+- **设置页分组顺序（2026-12-08 定稿）**：通用设置 → 唤醒设置 → 语音检测 → MCP配置 → 思考回答 → 历史对话 → 账号安全 → 其他设置 → 应用信息（最后）。除「其他设置」内按钮外，各分组默认收起；新增分组注意别插错位置。文案走 i18n（新 key 中英文双补，不要硬编码中文）。
+- **其他设置组两个按钮**：左边「重启应用」、右边「恢复默认」（文案 `settings.restartApp` / `settings.resetDefault`），都红色、中间竖线分隔。重启按钮先弹确认框（`settings.restartAppConfirm`）；Android 用 `react-native-restart`（`ProcessPhoenix` 真重启进程，release 有效），iOS release 下 `RCTTriggerReloadCommandListeners` 不生效，只弹「请重启应用使设置生效」提示。新增该原生模块后两端都需完整构建一次（Android gradle 自动链接、iOS 完整构建脚本 `build-ios-ipa.sh` 会自动 pod install：`bundle check` 通过时走 `bundle exec pod install`，否则用 `POD_BIN` 绝对路径（默认 `/Users/xiongxiao/.gem/ruby/2.6.0/bin/pod`，本机 `pod` 不在 PATH）。**不要加 `RUBYOPT=-rlogger`** 去修系统 pod 的 `Logger` 未定义错误——会预加载系统 logger 1.3.0，与 Gemfile 要求的 logger 1.7.0 冲突导致 `Gem::LoadError`；用 `bundle exec pod` 即可）。恢复默认走 `resetAllSettings()` 清 `app.*` 偏好后提示重启。
 - Android 只打真机架构：`android/gradle.properties` 的 `reactNativeArchitectures=armeabi-v7a,arm64-v8a`，**不要加回 x86/x86_64**（模拟器架构，白占 63MB）。Android `.so` 在 APK 里是 Stored 不压缩（系统要求 mmap），所以包比 iOS 大是平台机制，不是打包失误。
 - 安装用 `ios-deploy`，不要用 `npm run install:ios`（devicectl 不认旧 UDID，实测报 `The specified device was not found`）。
 
@@ -185,6 +215,9 @@ npm run deploy:github                          # GitHub Release
 | `ANDROID_KEYSTORE` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Android 正式签名（deploy market/pro 必需） | 未设置（本地回退 debug.keystore） |
 | `APPSTORE_API_KEY_ID` / `APPSTORE_ISSUER_ID` | App Store Connect 上传 | 未设置 |
 | `ANDROID_MARKET_UPLOAD_URL` / `ANDROID_MARKET_TOKEN` / `GOOGLE_PLAY_JSON_KEY` / `ANDROID_TRACK` | 应用市场上传 | 未设置 |
+| `ASC_UNPUBLISH_URL` / `ASC_TOKEN` / `ASC_APP_ID` | App Store 撤销发布（未配置则给手动指引） | 未设置 |
+| `ANDROID_MARKET_UNPUBLISH_URL` / `ANDROID_MARKET_<市场>_UNPUBLISH_URL` | 应用市场撤销发布（未配置则给手动指引） | 未设置 |
+| `DEPLOY_SKIP_BUILD` / `INSTALL_BUILD` | 跳过构建复用产物 / install 先构建再装 | `0` / `0` |
 | `GITHUB_TAG` / `GITHUB_RELEASE_TITLE` | GitHub Release | 未设置 |
 
 脚本会读取当前 shell 环境变量；如需从 `.env` 文件加载，先 `source .env`（或由 IDE/CI 注入）。
@@ -257,7 +290,8 @@ npm run deps:restore     # 恢复 sherpa 库 + Hermes tarball → pod install �
 恢复后正常打包：
 ```bash
 npm run build:ios:ipa    # 完整构建（原生改动后需要）
-npm run build:js:fast    # 快速构建（仅 JS/资源改动，秒级）
+npm run build -- ios fast  # 快速构建（仅 JS/资源改动，秒级；产出 Hermes 字节码）
+npm run build:js:fast      # 等价快构入口（兼容旧用法）
 ```
 
 ## 语音会话状态机（2026-12-02 收敛）
