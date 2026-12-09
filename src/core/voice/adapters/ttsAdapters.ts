@@ -12,6 +12,7 @@ import { Paths, File } from 'expo-file-system';
 import { writeAsStringAsync, EncodingType } from 'expo-file-system/legacy';
 import { synthesizeStreamingTts, invalidateTtsPool, ttsPoolGeneration } from './streamingTts';
 import { stopAudioFile } from '../../audio/sootheSounds';
+import { deleteTempFile } from '../../cacheManager';
 
 /** 播报生命周期回调（由 VoiceSession 注入）：真正出声开始时停慢提示；播完时结束 speaking 态 */
 let ttsPlaybackStart: (() => void) | null = null;
@@ -162,11 +163,21 @@ export class ApiTts implements ITts {
 
     // 播放串行：等前一段播完 + 本段合成好；播放前再查一次 epoch
     const playTask = this.queue.then(async () => {
-      if (myEpoch !== this.epoch) return; // 已被 stop 作废
+      if (myEpoch !== this.epoch) {
+        // 已被 stop 作废：等合成结束删掉临时文件，不占队列
+        void synthTask.then(u => { if (u) deleteTempFile(u); }).catch(() => undefined);
+        return;
+      }
       const uri = await synthTask;
-      if (!uri || myEpoch !== this.epoch) return; // 合成失败或已作废
+      if (!uri) return; // 合成失败
+      if (myEpoch !== this.epoch) { deleteTempFile(uri); return; } // 合成期间被作废
       notifyTtsStart(); // 真正出声才停慢提示
-      await this.onAudio(uri);
+      try {
+        await this.onAudio(uri);
+      } finally {
+        // 播完即删临时 WAV：这些文件每次合成都新建，不删会无限累积
+        deleteTempFile(uri);
+      }
     });
     this.queue = playTask.catch(() => undefined);
 
@@ -210,7 +221,12 @@ export class ApiTts implements ITts {
       if (!uri) throw new Error('TTS 提示音合成失败');
       console.log('[TTS-PROMPT] synth-OK->cache', text);
       await this.cachePrompt(text, uri);
-      await this.onAudio(uri);
+      try {
+        await this.onAudio(uri);
+      } finally {
+        // 缓存已 copy 到 document，源临时文件播完即删，避免 cache 里累积
+        deleteTempFile(uri);
+      }
     } catch (e) {
       console.log('[TTS-PROMPT] FAIL', text, (e as Error)?.message);
       throw e;
@@ -251,7 +267,9 @@ export class ApiTts implements ITts {
     void texts.reduce<Promise<void>>((p, text) => p.then(async () => {
       if (this.getCachedPrompt(text)) return;
       try {
-        await this.cachePrompt(text, await this.synthesizeHttp(text));
+        const uri = await this.synthesizeHttp(text);
+        await this.cachePrompt(text, uri);
+        deleteTempFile(uri); // 只保留 document 里的缓存，删掉 cache 源文件
         console.log('[TTS-PROMPT] prewarm-OK', text);
       } catch (e) {
         console.log('[TTS-PROMPT] prewarm-FAIL', text, (e as Error)?.message);

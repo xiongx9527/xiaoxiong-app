@@ -71,6 +71,7 @@ jest.mock('expo-file-system', () => ({
 // asr/tts 适配器走 legacy 子路径，必须和主路径分开 mock，否则会加载原生模块。
 jest.mock('expo-file-system/legacy', () => ({
   writeAsStringAsync: jest.fn().mockResolvedValue(undefined),
+  deleteAsync: jest.fn().mockResolvedValue(undefined),
   EncodingType: { Base64: 'base64', UTF8: 'utf8' },
 }));
 // expo-speech 的原生 TTS 在 Jest 不可用；speak 立即回调完成。

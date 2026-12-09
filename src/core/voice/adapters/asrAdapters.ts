@@ -54,28 +54,30 @@ export class ApiAsr implements IAsr {
 
     // 用 RN 原生 XMLHttpRequest 上传：fetch+FormData 在 RN 0.88 依赖 ReadableStream（Hermes 无）
     const url = `${this.cfg.baseUrl.replace(/\/$/, '')}/audio/transcriptions`;
-    const text = await new Promise<string>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', url);
-      const authKey = getApiKey(this.cfg.apiKey);
-      if (authKey) xhr.setRequestHeader('Authorization', `Bearer ${authKey}`);
-      for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
-      xhr.onload = () => {
-        try {
-          if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(`ASR API ${xhr.status}: ${xhr.responseText}`)); return; }
-          const data = JSON.parse(xhr.responseText) as { text?: string };
-          resolve(data.text ?? '');
-        } catch (e) { reject(e); }
-      };
-      xhr.onerror = () => reject(new Error('ASR 网络错误'));
-      const form = new FormData();
-      form.append('file', { uri: f.uri, type: 'audio/wav', name: fileName } as unknown as Blob);
-      // model 不传，沿用服务端全局 STT_PROVIDER / STT_UPSTREAM_MODEL
-      xhr.send(form);
-    });
-    // 清理临时文件
-    try { f.delete(); } catch { /* ignore */ }
-    return text;
+    try {
+      return await new Promise<string>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url);
+        const authKey = getApiKey(this.cfg.apiKey);
+        if (authKey) xhr.setRequestHeader('Authorization', `Bearer ${authKey}`);
+        for (const [k, v] of Object.entries(this.cfg.headers ?? {})) xhr.setRequestHeader(k, v);
+        xhr.onload = () => {
+          try {
+            if (xhr.status < 200 || xhr.status >= 300) { reject(new Error(`ASR API ${xhr.status}: ${xhr.responseText}`)); return; }
+            const data = JSON.parse(xhr.responseText) as { text?: string };
+            resolve(data.text ?? '');
+          } catch (e) { reject(e); }
+        };
+        xhr.onerror = () => reject(new Error('ASR 网络错误'));
+        const form = new FormData();
+        form.append('file', { uri: f.uri, type: 'audio/wav', name: fileName } as unknown as Blob);
+        // model 不传，沿用服务端全局 STT_PROVIDER / STT_UPSTREAM_MODEL
+        xhr.send(form);
+      });
+    } finally {
+      // 成功/失败都删临时文件：失败路径不删会长期残留
+      try { f.delete(); } catch { /* ignore */ }
+    }
   }
 
   reset(): void { /* 无状态 */ }

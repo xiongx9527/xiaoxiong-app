@@ -30,6 +30,7 @@ import {
   TTS_POOL_OPTIONS, TTS_TIMEOUT_OPTIONS, TTS_WAITERS_OPTIONS, TTS_IDLE_OPTIONS,
 } from '../core/ttsConfig';
 import { usePromptTtsConfig, setPromptTtsConfig } from '../core/promptTtsConfig';
+import { getCacheStats, clearCache, formatBytes, type CacheKind, type CacheStat } from '../core/cacheManager';
 import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
@@ -227,6 +228,8 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [previewing, setPreviewing] = useState(false);
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [newVersionTag, setNewVersionTag] = useState<string | null>(null);
+  /** 缓存占用（提示音 TTS 缓存 + 语音临时文件），打开设置时刷新 */
+  const [cacheStats, setCacheStats] = useState<CacheStat[]>([]);
   /** 应用背景图：data URI 存一份；缩略图闪动由 BgThumb 自订阅 hook 隔离父组件重渲染解决 */
   const applyBg = async (fullDataUri: string) => {
     await setBgImage(fullDataUri);
@@ -265,7 +268,12 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
   useEffect(() => onLocaleChange(() => setLoc(getLocale())), []);
   useEffect(() => onWakeConfigChange(() => setWake(getWakeConfig())), []);
-  useEffect(() => { if (visible) { setLoc(getLocale()); setWake(getWakeConfig()); } }, [visible]);
+  useEffect(() => {
+    if (!visible) return;
+    setLoc(getLocale());
+    setWake(getWakeConfig());
+    try { setCacheStats(getCacheStats()); } catch { /* 读取失败显示空 */ }
+  }, [visible]);
 
   if (!visible) return null;
 
@@ -285,6 +293,27 @@ export function SettingsSheet({ visible, onClose }: Props) {
       <View style={styles.rowRight}>{children}</View>
     </View>
   );
+
+  /** 缓存占用文案：大小 + 文件数；空时显示「无缓存」 */
+  const cacheSize = (kind: CacheKind): string => {
+    const s = cacheStats.find(x => x.kind === kind);
+    if (!s || s.files === 0) return t('settings.cacheEmpty');
+    return `${formatBytes(s.bytes)} · ${s.files}`;
+  };
+  const confirmClearCache = (kind: CacheKind | 'all') => {
+    Alert.alert(t('settings.cacheClearConfirmTitle'), t('settings.cacheClearConfirmMsg'), [
+      { text: t('tool.openLinkCancel'), style: 'cancel' },
+      {
+        text: t('settings.cacheClear'),
+        style: 'destructive',
+        onPress: () => {
+          try { clearCache(kind); } catch { /* ignore */ }
+          try { setCacheStats(getCacheStats()); } catch { /* ignore */ }
+          Alert.alert(t('settings.cacheCleared'));
+        },
+      },
+    ]);
+  };
 
   /** 秒数选项 */
   const SecondChips = ({ value, onSelect }: { value: number; onSelect: (ms: number) => void }) => (
@@ -851,6 +880,31 @@ export function SettingsSheet({ visible, onClose }: Props) {
               style={[styles.resetBtn, styles.actionBtn]}
             >
               <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.resetDefault')}</Text>
+            </TouchableOpacity>
+          </View>
+        </Group>
+
+        {/* 缓存管理 */}
+        <Group {...groupProps(t('settings.groupCache'), false)}>
+          <SettingRow label={t('settings.cachePrompt')} hint={t('settings.cachePromptHint')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.infoText}>{cacheSize('prompt')}</Text>
+              <TouchableOpacity onPress={() => confirmClearCache('prompt')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
+                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.cacheTemp')} hint={t('settings.cacheTempHint')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.infoText}>{cacheSize('temp')}</Text>
+              <TouchableOpacity onPress={() => confirmClearCache('temp')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
+                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <View style={styles.actionRow}>
+            <TouchableOpacity onPress={() => confirmClearCache('all')} style={[styles.resetBtn, styles.actionBtn]}>
+              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.cacheClearAll')}</Text>
             </TouchableOpacity>
           </View>
         </Group>
