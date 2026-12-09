@@ -105,7 +105,7 @@ function App() {
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   // 数据到达后先显示小圆球，点击才展开报表/列表弹框
   const [dataPanelOpen, setDataPanelOpen] = useState(false);
-  // 小圆球 90s 无操作自动关闭，剩余秒数可见；打开详情页期间暂停，返回后从剩余时间继续（不重置）
+  // 小圆球 90s 无操作自动关闭，剩余秒数可见；倒计时始终在走，打开详情页也不暂停
   const DATA_PEEK_SECONDS = 90;
   const [dataPeekRemaining, setDataPeekRemaining] = useState(DATA_PEEK_SECONDS);
   const dataPeekTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -113,7 +113,7 @@ function App() {
   const clearDataPeekTimer = () => {
     if (dataPeekTimer.current) { clearInterval(dataPeekTimer.current); dataPeekTimer.current = null; }
   };
-  // 只有「新数据到达」才重置倒计时；开关详情页只暂停/继续，不动剩余秒数
+  // 只有「新数据到达」才重置倒计时；开关详情页不影响倒计时
   useEffect(() => {
     const hasData = !!(dataReport || dataList);
     if (hasData && !prevHasData.current) setDataPeekRemaining(DATA_PEEK_SECONDS);
@@ -121,13 +121,14 @@ function App() {
   }, [dataReport, dataList]);
   useEffect(() => {
     clearDataPeekTimer();
-    if ((dataReport || dataList) && !dataPanelOpen && dataPeekRemaining > 0) {
+    if ((dataReport || dataList) && dataPeekRemaining > 0) {
       dataPeekTimer.current = setInterval(() => {
         setDataPeekRemaining(prev => {
           if (prev <= 1) {
             clearDataPeekTimer();
             setDataReport(null);
             setDataList(null);
+            setDataPanelOpen(false); // 详情页开着时计时到 0 也要复位，否则下条数据会跳过小圆球直接弹详情
             return 0;
           }
           return prev - 1;
@@ -136,7 +137,7 @@ function App() {
     }
     // 故意不依赖 dataPeekRemaining：否则每秒重建定时器会抖动
     return clearDataPeekTimer;
-  }, [dataReport, dataList, dataPanelOpen]);
+  }, [dataReport, dataList]);
   const { width: winWidth } = useWindowDimensions();
   const [historyTick, setHistoryTick] = useState(0); // 一轮完成 → +1，通知历史侧栏刷新当前会话
   const [linkUrl, setLinkUrl] = useState<string | null>(null); // 系统工具 open_link：用户确认后打开的 WebView 链接

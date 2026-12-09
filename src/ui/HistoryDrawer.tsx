@@ -27,7 +27,7 @@ type MediaPayload = { type: 'report'; payload: DataReportPayload } | { type: 'li
 const pad2 = (n: number) => String(n).padStart(2, '0');
 function formatMessageTime(ts: number): string {
   const d = new Date(ts);
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose }: Props) {
@@ -53,13 +53,28 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
     }
   }, [allSessions, currentSessionId, historyDays, refreshTick]);
 
+  // iOS 上两个 Modal 同时可见会层级错乱/崩溃：先关历史页，等它完全隐藏后再开详情
+  const pendingMedia = useRef<MediaPayload | null>(null);
   const openMedia = (raw: string) => {
-    try { setMedia(JSON.parse(raw) as MediaPayload); } catch { /* ignore */ }
+    try {
+      pendingMedia.current = JSON.parse(raw) as MediaPayload;
+      onClose();
+    } catch { pendingMedia.current = null; }
   };
 
   return (
     <>
-      <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
+      <Modal
+        visible={visible}
+        animationType="slide"
+        onRequestClose={onClose}
+        onDismiss={() => {
+          if (pendingMedia.current) {
+            setMedia(pendingMedia.current);
+            pendingMedia.current = null;
+          }
+        }}
+      >
         <View style={[styles.pageRoot, { backgroundColor: c.bg }]}>
           <View style={[styles.pageHead, { borderBottomColor: c.cardBorder }]}>
             <TouchableOpacity onPress={onClose} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
@@ -120,7 +135,7 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
           </View>
         </View>
       </Modal>
-      {/* 查看数据详情：与首页小圆球共用同一详情页 */}
+      {/* 查看数据详情：与历史 Modal 互斥（历史完全隐藏后才开），避免 iOS 两个 Modal 冲突 */}
       <DataDetailPage
         visible={!!media}
         kind={media?.type ?? 'report'}

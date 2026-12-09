@@ -31,6 +31,8 @@ interface Props {
   fillWidth?: number;
   /** 独立页面里由顶部返回栏关闭，隐藏面板自带 ✕ */
   hideClose?: boolean;
+  /** 独立详情页已全屏，隐藏「⛶ 最大化」按钮 */
+  hideFullscreen?: boolean;
 }
 
 const CHART_COLORS = ['4f8cff', '9be8cd', 'ffb454', 'ff6b9d'];
@@ -228,7 +230,8 @@ function LineChartSvg({
 }) {
   const { tokens: c } = useTheme();
   const scale = niceScale(rawMaxOf(rows, axes.yKeys));
-  const padL = 34, padR = 12, padT = 12, padB = 28;
+  // padL/padR 给首尾 x 标签留空间：首标签左对齐、尾标签右对齐，避免被 SVG 边缘裁掉
+  const padL = 40, padR = 20, padT = 12, padB = 30;
   const plotW = Math.max(20, width - padL - padR);
   const plotH = Math.max(20, height - padT - padB);
   const n = rows.length;
@@ -236,7 +239,8 @@ function LineChartSvg({
   const yAt = (v: number) => padT + plotH - (Math.max(0, v) / scale.max) * plotH;
   const ticks: number[] = [];
   for (let v = scale.max; v >= 0; v -= scale.step) ticks.push(v);
-  const labelStep = n > 8 ? Math.ceil(n / 8) : 1;
+  // 年级等分类标签尽量全显：超过 12 个才隔行，避免"年级没显示全"
+  const labelStep = n > 12 ? Math.ceil(n / 12) : 1;
 
   return (
     <Svg width={width} height={height}>
@@ -272,9 +276,10 @@ function LineChartSvg({
       {rows.map((r, i) => {
         if (i % labelStep !== 0 && i !== n - 1) return null;
         const label = String(r[axes.xKey] ?? '');
-        const short = label.length > 5 ? `${label.slice(0, 4)}…` : label;
+        // 首尾标签向图内对齐，中间居中；不再截断，年级等短标签完整显示
+        const anchor = i === 0 ? 'start' : (i === n - 1 ? 'end' : 'middle');
         return (
-          <SvgText key={i} x={xAt(i)} y={height - 8} fill="#ffffff" fontSize={12} textAnchor="middle">{short}</SvgText>
+          <SvgText key={i} x={xAt(i)} y={height - 8} fill="#ffffff" fontSize={11} textAnchor={anchor}>{label}</SvgText>
         );
       })}
     </Svg>
@@ -385,7 +390,7 @@ function TableBlockView({ block, width }: { block: Extract<ReportBlock, { type: 
   );
 }
 
-export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse, collapsed, onToggleCollapse, fillHeight, fillWidth, hideClose }: Props) {
+export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse, collapsed, onToggleCollapse, fillHeight, fillWidth, hideClose, hideFullscreen }: Props) {
   const { tokens: c } = useTheme();
   const { width: winWidth, height: winHeight } = useWindowDimensions();
   // 宽度占满屏宽（左右各留 12px），图表/表格都用满
@@ -500,9 +505,11 @@ export function DataReportPanel({ payload, onClose, onSelectQuestion, noCollapse
               <TouchableOpacity onPress={() => { setView('table'); setTypeMenu(false); }} style={[styles.tabBtn, view === 'table' && { borderBottomColor: c.accent }]}>
                 <Text style={[styles.toolText, { color: view === 'table' ? c.accent : c.textDim }]}>{t('card.reportTable')}</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => setFullscreen(true)} style={styles.toolBtn}>
-                <Text style={[styles.toolText, { color: c.accent }]}>⛶</Text>
-              </TouchableOpacity>
+              {hideFullscreen ? null : (
+                <TouchableOpacity onPress={() => setFullscreen(true)} style={styles.toolBtn}>
+                  <Text style={[styles.toolText, { color: c.accent }]}>⛶</Text>
+                </TouchableOpacity>
+              )}
             </View>
           {/* 关闭按钮：红色圆形，与 dataList 一致（独立页面用顶部返回，隐藏它） */}
           {hideClose ? null : (

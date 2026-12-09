@@ -42,6 +42,7 @@ export function DataDetailPage({ visible, kind, payload, onClose, onSelectQuesti
               onSelectQuestion={onSelectQuestion ?? (() => undefined)}
               noCollapse
               hideClose
+              hideFullscreen
               fillHeight
               fillWidth={winWidth}
             />
