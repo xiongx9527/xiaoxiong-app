@@ -24,7 +24,7 @@ import { IdleExitMonitor } from './idleExit';
 import { isBargeInEnabled, getBargeInQueueLength } from '../bargeInConfig';
 import { isAutoExitEnabled } from '../autoExitConfig';
 import { getLlmConfig } from '../llmConfig';
-import { getPromptTtsConfig } from '../promptTtsConfig';
+import { getPromptTtsConfig, onPromptTtsConfigChange } from '../promptTtsConfig';
 import { StreamingAsr } from '../voice/adapters/streamingAsr';
 import { setTtsPlaybackCallbacks, isTtsQueueEmpty } from '../voice/adapters/ttsAdapters';
 import { playSootheSound, isSootheSoundReady, isAudioPlaying, type SootheSoundKey } from '../audio/sootheSounds';
@@ -170,6 +170,8 @@ export class VoiceSession {
     }
   }
   private offAudioInterrupt: (() => void) | null = null;
+  /** 提示音 TTS 开关变化订阅：打开时触发缓存预热 */
+  private offPromptTts: (() => void) | null = null;
   private _sentenceFromHandler = false;
   /** LLM 逐句吐字累积（用于超时时把已回复内容合并存一条历史） */
   private pendingAssistantText = '';
@@ -230,6 +232,9 @@ export class VoiceSession {
       },
       () => this.feedTtsWatchdog(), // 每段播完喂看门狗，多段串行不会误超时
     );
+    // 设置页打开「提示音用 TTS 合成」后立即后台预热缓存：
+    // 用户关掉设置再唤醒时，缓存已就绪，「我在」可零延迟走 TTS。
+    this.offPromptTts = onPromptTtsConfigChange(() => { if (getPromptTtsConfig().enabled) this.prewarmPrompts(); });
   }
 
   onEvent(cb: VoiceEventListener): () => void {
@@ -491,10 +496,18 @@ export class VoiceSession {
     this.setAsrState('collecting');
     // 播「我在」期间门控 VAD（自己的声音，不识别）；播完立即解除，不续静默窗——
     // 之前 setDucking(true,3000) + finally 再续 1.5s，导致唤醒后 4.5s 采不到用户紧跟的话。
-    // 超时保险 1.5s（回调丢失时兜底解除），正常播完 ~1s 就解除。
+    // 超时保险 8s（回调丢失时兜底解除），正常播完 ~1s 就解除。
     if (config.voicePrompts !== false) {
-      // 和其他提示音统一走 playPromptMp3：播放期间门控，播完立即解除（不续静默窗）
-      this.playPromptMp3('wake.ack');
+      const tts = this.components.tts;
+      // 开关打开且缓存已就绪：零延迟走 TTS，唤醒音与播报音色一致。
+      // 缓存未就绪（首次/刚开开关）：先播 MP3 保证唤醒零延迟，后台预热，下次唤醒走 TTS。
+      // 不用 enqueue 合成唤醒音：唤醒瞬间连接池刚被 stop() 清空，冷握手会吞掉用户第一句。
+      if (getPromptTtsConfig().enabled && tts.hasPromptCache?.(t('wake.ack'))) {
+        this.playPromptTts(t('wake.ack'), 'wake.ack');
+      } else {
+        this.playPromptMp3('wake.ack');
+        this.prewarmPrompts();
+      }
     }
     this.scheduleIdleExit();
   }
@@ -617,6 +630,35 @@ export class VoiceSession {
   }
 
   /**
+   * TTS 播提示音：走独立通道（enqueuePrompt：HTTP 整段合成 + 3s 超时 + 不进主队列），
+   * 失败立即回退本地 MP3。播放期间门控 VAD/ASR，与 MP3 提示音行为一致。
+   * 提示音文字不进对话卡片（「我在」「让我想想」等只是语音提示，不是回答内容）。
+   */
+  private playPromptTts(text: string, mp3Key?: SootheSoundKey): void {
+    const ttsPrompt = this.components.tts.enqueuePrompt;
+    if (!ttsPrompt) { if (mp3Key) this.playPromptMp3(mp3Key); return; }
+    this.setDucking(true, 8000);
+    void ttsPrompt.call(this.components.tts, text, 3000)
+      .catch(() => (mp3Key && isSootheSoundReady(mp3Key)) ? playSootheSound(mp3Key) : Promise.resolve())
+      .catch(() => { /* 提示音失败不中断会话 */ })
+      .finally(() => { this.setDucking(false); });
+  }
+
+  /** 所有固定提示音文本（预热缓存用，与 playPrompt/slowPrompt 的 key 保持一致） */
+  private promptTexts(): string[] {
+    return [
+      t('wake.ack'), t('wake.stillThere'), t('wake.bye'),
+      t('soothe.slow.llm'), t('soothe.llm'),
+    ];
+  }
+
+  /** 预热提示音 TTS 缓存：开关打开时调用，让唤醒音等固定提示音零延迟走 TTS */
+  prewarmPrompts(): void {
+    if (!getPromptTtsConfig().enabled) return;
+    this.components.tts.prewarmPrompts?.(this.promptTexts());
+  }
+
+  /**
    * 统一提示播放入口：TTS 和 MP3 都从这里走。
    * mode='auto'（默认）有对应 MP3 就播 MP3，没有就 TTS 合成；
    * mode='mp3' 强制本地 MP3（提示音，绝不合成）；mode='tts' 强制 TTS 合成。
@@ -632,12 +674,20 @@ export class VoiceSession {
     const effectiveMode: PromptMode = (mode === 'auto' && getPromptTtsConfig().enabled) ? 'tts' : mode;
     // 唤醒问候/告别：直接播预录制 MP3（"小熊"voice），不走 TTS 合成、不往对话卡片塞文字
     const mp3Key = (key === 'wake.ack' || key === 'wake.stillThere' || key === 'wake.bye') ? key as SootheSoundKey : soundKey;
+
+    // TTS 提示音必须走独立通道（enqueuePrompt：HTTP 整段合成 + 3s 超时 + 不进主队列）。
+    // 之前复用 enqueue，提示音合成慢/超时会占住串行播放队列，回答播报全排在队尾 →「都没播报了」。
+    if (effectiveMode === 'tts' && this.components.tts.enqueuePrompt) {
+      this.playPromptTts(text, mp3Key);
+      return;
+    }
+
     if (effectiveMode !== 'tts' && mp3Key && isSootheSoundReady(mp3Key)) {
       // 唤醒提示音播完保持 listening（等用户说话），不发 ttsEnd（否则界面会退回待唤醒）
       this.playPromptMp3(mp3Key);
       return; // MP3 播报后不再走系统 TTS，也不显示文字
     }
-    this.emit('llmDelta', text);
+    // 提示音文字不上对话卡片（用户明确要求）；无 MP3 时直接 TTS 合成这句
     this.speakWithFallback(text, soundKey);
   }
 
@@ -1307,6 +1357,8 @@ export class VoiceSession {
     await this.interrupt();
     this.offAudioInterrupt?.();
     this.offAudioInterrupt = null;
+    this.offPromptTts?.();
+    this.offPromptTts = null;
     await releaseAudioSession();
     await this.components.kws.stop();
     await this.components.vad.stop();

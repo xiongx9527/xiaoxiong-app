@@ -246,6 +246,10 @@ function App() {
     // 先同步创建会话（避免偏好加载阻塞导致唤醒不可用），locale 随后同步
     instance = buildVoiceSession();
     built.current = instance;
+    // 开关已开：启动后预热提示音缓存，让唤醒音也能零延迟走 TTS（幂等，加载失败忽略）
+    void loadPromptTtsConfig()
+      .then(() => { built.current?.session.prewarmPrompts(); })
+      .catch(() => undefined);
     instance.session.onEvent(e => {
       // 只有这些事件代表阶段变化；llmDelta/error 等只是辅助信息，不应覆盖 phase
       const PHASE_EVENTS = ['preparing', 'failed', 'ready', 'wake', 'listening', 'thinking', 'llmStart', 'llmDelta', 'ttsStart', 'ttsEnd', 'answerDone', 'bargeIn'];

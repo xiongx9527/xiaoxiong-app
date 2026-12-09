@@ -139,6 +139,16 @@ export interface ILlm {
 export interface ITts {
   /** 把一段文本加入播报队列；返回该段播报完成的 Promise */
   enqueue(text: string): Promise<void>;
+  /**
+   * 短提示专用通道：HTTP 整段合成 + 直接播放，不进主播报队列。
+   * 提示音（「我在」「让我想想」）必须走这条：一旦占住串行播放队列，合成超时会把
+   * 后续回答播报堵在队尾，表现为「都没播报了」。可选实现，未提供时调用方回退 MP3。
+   */
+  enqueuePrompt?(text: string, timeoutMs?: number): Promise<void>;
+  /** 提示音缓存是否已就绪（命中即可零延迟走 TTS，唤醒音据此决定播 TTS 还是 MP3） */
+  hasPromptCache?(text: string): boolean;
+  /** 后台预热提示音缓存：合成写盘但不播放，失败静默（真正播放时会再试） */
+  prewarmPrompts?(texts: string[]): void;
   /** 暂停/停止当前播报（打断时调用） */
   stop(): Promise<void>;
   /** 播报期间是否应由会话层暂停 KWS/ASR 音频馈入（避免自唤醒） */

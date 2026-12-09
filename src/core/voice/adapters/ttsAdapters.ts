@@ -68,12 +68,17 @@ export class SherpaTts implements ITts {
 
 /** 远程 TTS：RN 直连，token 由远程 API 验证，音频写临时文件后交给原生播放器 */
 export class ApiTts implements ITts {
+  /** 提示音缓存版本：TTS 供应商/音色策略变更时 bump，让旧缓存整体失效 */
+  private static readonly PROMPT_CACHE_VERSION = 'v1';
+
   private playing = false;
   private readonly onAudio: (uri: string) => Promise<void>;
   /** 串行播放队列：每段等前一段播完，杜绝多片段同时播报 */
   private queue: Promise<void> = Promise.resolve();
   /** epoch：stop() 时递增，让排队/进行中的段作废（唤醒词打断时终止一切） */
   private epoch = 0;
+  /** 提示音独立通道占用标记：同一时刻只播一个提示音，避免叠音 */
+  private promptBusy = false;
 
   constructor(
     private readonly cfg: ApiEndpointConfig,
@@ -181,6 +186,87 @@ export class ApiTts implements ITts {
     }
   }
 
+  /**
+   * 短提示专用通道：HTTP 整段合成（无 WS 握手）+ 直接播放，**不进主播放队列**。
+   *
+   * 为什么不能复用 enqueue：enqueue 的播放是严格串行的，提示音一旦合成慢/超时，
+   * 会占住队列十几秒，后续回答播报全排在队尾 → 用户感知「都没播报了」。
+   * 提示音是独立短句，走 HTTP 直连 + 超时；失败直接 reject，由调用方回退本地 MP3。
+   *
+   * 合成结果落盘缓存：提示音文本固定（「我在」「让我想想」等），只需合成一次，
+   * 之后直接播本地文件，省请求、无延迟，断网也能播。
+   */
+  async enqueuePrompt(text: string, timeoutMs = 3000): Promise<void> {
+    if (this.promptBusy) throw new Error('TTS 提示音播放中');
+    this.promptBusy = true;
+    try {
+      const cached = this.getCachedPrompt(text);
+      if (cached) {
+        console.log('[TTS-PROMPT] cache-HIT', text);
+        await this.onAudio(cached);
+        return;
+      }
+      const uri = await withTimeout(this.synthesizeHttp(text), timeoutMs);
+      if (!uri) throw new Error('TTS 提示音合成失败');
+      console.log('[TTS-PROMPT] synth-OK->cache', text);
+      await this.cachePrompt(text, uri);
+      await this.onAudio(uri);
+    } catch (e) {
+      console.log('[TTS-PROMPT] FAIL', text, (e as Error)?.message);
+      throw e;
+    } finally {
+      this.promptBusy = false;
+    }
+  }
+
+  /** 提示音缓存文件：文本 + 音色 + 版本决定槽位，换音色/策略后旧缓存自动失效 */
+  private promptCacheFile(text: string): File {
+    const src = `${ApiTts.PROMPT_CACHE_VERSION}|${this.cfg.voice ?? ''}|${text}`;
+    // FNV-1a：稳定短哈希，避免文件名过长或含非法字符
+    let h = 0x811c9dc5;
+    for (let i = 0; i < src.length; i++) {
+      h ^= src.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return new File(Paths.document, `tts-prompt-${h.toString(36)}.wav`);
+  }
+
+  private getCachedPrompt(text: string): string | null {
+    try {
+      const f = this.promptCacheFile(text);
+      if (f.exists && f.size > 0) return f.uri;
+    } catch { /* 缓存读取失败按未命中处理 */ }
+    return null;
+  }
+
+  /** 提示音缓存是否已就绪（唤醒音据此决定走 TTS 还是先播 MP3） */
+  hasPromptCache(text: string): boolean { return this.getCachedPrompt(text) !== null; }
+
+  /**
+   * 后台预热提示音缓存：串行合成写盘，不播放。
+   * 开关打开时调用，让「我在」等固定提示音提前就绪，唤醒时零延迟走 TTS。
+   */
+  prewarmPrompts(texts: string[]): void {
+    console.log('[TTS-PROMPT] prewarm start n=' + texts.length);
+    void texts.reduce<Promise<void>>((p, text) => p.then(async () => {
+      if (this.getCachedPrompt(text)) return;
+      try {
+        await this.cachePrompt(text, await this.synthesizeHttp(text));
+        console.log('[TTS-PROMPT] prewarm-OK', text);
+      } catch (e) {
+        console.log('[TTS-PROMPT] prewarm-FAIL', text, (e as Error)?.message);
+      }
+    }), Promise.resolve());
+  }
+
+  private async cachePrompt(text: string, srcUri: string): Promise<void> {
+    try {
+      const src = new File(srcUri);
+      if (!src.exists) return;
+      await src.copy(this.promptCacheFile(text));
+    } catch { /* 缓存写入失败不影响本次播放 */ }
+  }
+
   /** 终止一切：作废队列所有段 + 作废在途合成连接 + 停止当前播放 */
   async stop(): Promise<void> {
     console.log('[TTS-DIAG] TTS-STOP', 'epoch=' + this.epoch + '->' + (this.epoch + 1), 'pending=' + pendingSegments);
@@ -194,8 +280,18 @@ export class ApiTts implements ITts {
   get pauseMicWhileSpeaking(): boolean { return true; }
 }
 
-/** ArrayBuffer → base64（纯 JS，不依赖 btoa/atob，Hermes 兼容性最好） */
-function arrayBufferToBase64(buf: ArrayBuffer): string {
+/** 带超时的 Promise：提示音合成慢就放弃，绝不拖住调用方 */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('TTS 提示音合成超时')), ms);
+    p.then(
+      v => { clearTimeout(timer); resolve(v); },
+      e => { clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+/** ArrayBuffer → base64（纯 JS，不依赖 btoa/atob，Hermes 兼容性最好） */function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
   const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   let out = '';
