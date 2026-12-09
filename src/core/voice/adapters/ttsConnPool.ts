@@ -3,21 +3,18 @@
  *
  * 服务端 /voice/v1/ws/inference 是长连接、可复用（duplex）：task-finished / task-failed
  * 都不关连接，可用新 task_id 连续发下一个 run-task。但 duplex 是「信道全双工」，不是并发
- * 多 task——同一连接同一时刻只能跑一个 task。ApiTts 多段并行合成，所以用 N=6 连接池。
+ * 多 task——同一连接同一时刻只能跑一个 task。ApiTts 多段并行合成，所以用 N 条连接池。
  *
  * 合成逻辑与消息处理完全在原版 streamingTts.ts 里（已验证），本模块只提供连接对象，
  * 借出时清掉旧 handler，归还时标记 idle 供下次复用。
+ *
+ * 池子大小/等待超时/队列上限/空闲回收均可在「设置 → 语音合成」调整，见 ttsConfig.ts。
+ * 默认值取真机连测 6 轮全部播报成功的那组，约束不变：LLM 一次可吐 5 段，池子小于段数
+ * 会排队超时→HTTP 兜底→断尾，默认留 1 条余量。
  */
 import { getApiKey } from '../../../config';
 import type { ApiEndpointConfig } from '../../../config';
-
-// LLM 一次可吐 5 段（实测），池子小于段数就会排队超时→走 HTTP 兜底→断尾；留 1 条余量。
-const POOL_SIZE = 6;
-// 冷握手 + 长文本合成可能 >5s，5s 太短会误判超时误走兜底；15s 给足等待，仍不至于无限等。
-const ACQUIRE_TIMEOUT_MS = 15000;
-// 排队上限（与池子容量一致）：超出直接返回 null 走 HTTP 兜底，避免极端多段无限堆积。
-const MAX_WAITERS = 6;
-const IDLE_CLOSE_MS = 60000; // 连接空闲 60s 主动关，避免服务端空闲断开竞态
+import { getTtsConfig } from '../../ttsConfig';
 
 export type TtsConnState = 'idle' | 'connecting' | 'synthesizing' | 'ready' | 'failed';
 export interface TtsConnStats {
@@ -47,8 +44,6 @@ type Conn = {
 let gen = 0;
 
 class TtsConnPool {
-  constructor(private readonly max: number) {}
-
   private free: Conn[] = [];
   private all = new Set<Conn>();
   private waiters: Array<(c: Conn | null) => void> = [];
@@ -80,6 +75,8 @@ class TtsConnPool {
   /** 借一条连接：优先空闲 → 未达上限新建 → 排队（队列满/超时返回 null 走 HTTP 兜底） */
   async acquire(api: ApiEndpointConfig): Promise<PooledConn | null> {
     const url = this.url(api);
+    // 每次借出都读最新配置：设置页改动即时生效，无需重建连接池实例。
+    const cfg = getTtsConfig();
     while (this.free.length) {
       const c = this.free.pop()!;
       // 服务端可能已关闭连接（readyState=3 CLOSED），而 lease 清掉了 onclose，客户端并不知情。
@@ -91,14 +88,14 @@ class TtsConnPool {
     for (const c of [...this.all]) {
       if (c.phase !== 'busy' && c.ws.readyState === 3) this.destroy(c);
     }
-    if (this.all.size < this.max) return this.lease(this.newConn(url));
+    if (this.all.size < cfg.poolSize) return this.lease(this.newConn(url));
     // 队列已满：直接返回 null 走 HTTP 兜底，不让等待者无限堆积。
-    if (this.waiters.length >= MAX_WAITERS) return null;
+    if (this.waiters.length >= cfg.maxWaiters) return null;
     return new Promise<PooledConn | null>((resolve) => {
       const timer = setTimeout(() => {
         this.waiters = this.waiters.filter(w => w !== give);
         resolve(null);
-      }, ACQUIRE_TIMEOUT_MS);
+      }, cfg.acquireTimeoutMs);
       const give = (c: Conn | null) => { clearTimeout(timer); resolve(c ? this.lease(c) : null); };
       this.waiters.push(give);
     });
@@ -118,7 +115,7 @@ class TtsConnPool {
       c.phase = 'idle';
       const give = this.waiters.shift();
       if (give) give(c);
-      else { c.idleTimer = setTimeout(() => this.destroy(c), IDLE_CLOSE_MS); this.free.push(c); }
+      else { c.idleTimer = setTimeout(() => this.destroy(c), getTtsConfig().idleCloseMs); this.free.push(c); }
     };
     const fail = () => {
       if (settled) return;
@@ -159,7 +156,7 @@ class TtsConnPool {
   }
 }
 
-const pool = new TtsConnPool(POOL_SIZE);
+const pool = new TtsConnPool();
 
 export function getTtsConnStats(): TtsConnStats { return pool.stats(); }
 export function getTtsConnState(): TtsConnState { return pool.stats().state; }

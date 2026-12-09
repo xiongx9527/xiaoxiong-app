@@ -26,6 +26,10 @@ import {
   VAD_SENSITIVITY_OPTIONS, VAD_MIN_SPEECH_OPTIONS,
 } from '../core/vadConfig';
 import {
+  useTtsConfig, setTtsConfig,
+  TTS_POOL_OPTIONS, TTS_TIMEOUT_OPTIONS, TTS_WAITERS_OPTIONS, TTS_IDLE_OPTIONS,
+} from '../core/ttsConfig';
+import {
   useLlmConfig, setLlmConfig,
   LLM_SLOW_OPTIONS, LLM_TIMEOUT_OPTIONS,
 } from '../core/llmConfig';
@@ -179,6 +183,7 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const historyDays = useHistoryDays();
   const [autoExitEnabled, setAutoExitState] = useState(isAutoExitEnabled());
   const vad = useVadConfig();
+  const tts = useTtsConfig();
   const llmCfg = useLlmConfig();
   const mcpCfg = useMcpConfig();
   const [mcpDraft, setMcpDraft] = useState(mcpCfg.override);
@@ -642,6 +647,58 @@ export function SettingsSheet({ visible, onClose }: Props) {
               trackColor={{ false: tokens.border, true: tokens.accent }}
               thumbColor={llmCfg.errorPromptEnabled ? '#fff' : tokens.textMuted}
             />
+          </SettingRow>
+        </Group>
+
+        {/* 语音合成设置 */}
+        <Group {...groupProps(t('settings.groupTts'), false)}>
+          <SettingRow label={t('settings.ttsPoolSize')} hint={t('settings.ttsPoolSizeHint')} column>
+            <View style={styles.chips}>
+              {TTS_POOL_OPTIONS.map(n => (
+                <TouchableOpacity key={n} onPress={() => { void setTtsConfig({ poolSize: n }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(tts.poolSize === n)]}>
+                  <Text style={[styles.chipText, { ...chipText(tts.poolSize === n), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {t('settings.ttsCount', { n: String(n) })}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.ttsTimeout')} hint={t('settings.ttsTimeoutHint')} column>
+            <View style={styles.chips}>
+              {TTS_TIMEOUT_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setTtsConfig({ acquireTimeoutMs: ms }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(tts.acquireTimeoutMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(tts.acquireTimeoutMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {`${ms / 1000}s`}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.ttsWaiters')} hint={t('settings.ttsWaitersHint')} column>
+            <View style={styles.chips}>
+              {TTS_WAITERS_OPTIONS.map(n => (
+                <TouchableOpacity key={n} onPress={() => { void setTtsConfig({ maxWaiters: n }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(tts.maxWaiters === n)]}>
+                  <Text style={[styles.chipText, { ...chipText(tts.maxWaiters === n), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {t('settings.ttsCount', { n: String(n) })}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.ttsIdle')} hint={t('settings.ttsIdleHint')} column>
+            <View style={styles.chips}>
+              {TTS_IDLE_OPTIONS.map(ms => (
+                <TouchableOpacity key={ms} onPress={() => { void setTtsConfig({ idleCloseMs: ms }).catch(() => undefined); }}
+                  style={[styles.chip, selectedChip(tts.idleCloseMs === ms)]}>
+                  <Text style={[styles.chipText, { ...chipText(tts.idleCloseMs === ms), fontSize: fs(m.fontSm), fontWeight: tokens.fontWeight }]}>
+                    {`${ms / 1000}s`}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
           </SettingRow>
         </Group>
 

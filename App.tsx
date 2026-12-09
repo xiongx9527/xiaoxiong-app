@@ -38,6 +38,7 @@ import { configureAudioSession } from './src/core/audio/audioSession';
 import { startNetworkMonitor, stopNetworkMonitor, onNetworkChange, getNetworkQuality, getNetworkInfo, type NetworkQuality } from './src/core/networkMonitor';
 import { loadVoices } from './src/core/voiceConfig';
 import { loadVadConfig } from './src/core/vadConfig';
+import { loadTtsConfig } from './src/core/ttsConfig';
 import { loadBgConfig, useBgMode, useBgImage, glowOpacity } from './src/core/bgConfig';
 import { sqlite } from './src/core/storage/sqliteBridge';
 import { loadHistoryConfig, useHistoryVisible } from './src/core/historyConfig';
@@ -228,6 +229,7 @@ function App() {
     void loadApiKeyConfig().catch(() => undefined); // 加载 API Key 覆盖值
     void loadVoices().catch(() => undefined); // 加载系统 TTS 音色
     void loadVadConfig().catch(() => undefined); // 加载 VAD 配置
+    void loadTtsConfig().catch(() => undefined); // 加载 TTS 连接池配置
     // 从后台（如 OAuth 跳浏览器）回前台：只重新激活音频会话。
     // 不要在这里 interrupt()——会 abort 正在进行的 LLM 请求（AbortError → 想不出来）。
     // KWS 一直在听，识别链路靠自身门控恢复，无需强制打断会话。

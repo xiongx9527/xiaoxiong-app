@@ -1,10 +1,19 @@
 /**
- * TTS 连接池借还逻辑：长连接复用、stop 作废。
+ * TTS 连接池借还逻辑：长连接复用、stop 作废、配置即时生效。
  * 合成/WAV 逻辑在 streamingTts.ts（已验证），这里只测连接的借还。
  */
 jest.mock('../src/config', () => ({ getApiKey: () => '' }));
+// 配置走 mock：既能验证默认值，也能直接改值验证「设置页改动即时生效」，不依赖 AsyncStorage。
+jest.mock('../src/core/ttsConfig', () => {
+  const state = { poolSize: 6, acquireTimeoutMs: 15000, maxWaiters: 6, idleCloseMs: 60000 };
+  return { __state: state, getTtsConfig: () => ({ ...state }) };
+});
 
+import * as ttsConfig from '../src/core/ttsConfig';
 import { acquireTtsConn, invalidateTtsPool, ttsPoolGeneration, getTtsConnStats } from '../src/core/voice/adapters/ttsConnPool';
+
+type CfgState = { poolSize: number; acquireTimeoutMs: number; maxWaiters: number; idleCloseMs: number };
+const ttsState = (ttsConfig as unknown as { __state: CfgState }).__state;
 
 type Ws = {
   readyState: number;
@@ -22,6 +31,10 @@ const cfg = { baseUrl: 'https://tts.test/voice/v1', apiKey: '', model: '' };
 beforeEach(() => {
   sockets.length = 0;
   invalidateTtsPool();
+  ttsState.poolSize = 6;
+  ttsState.acquireTimeoutMs = 15000;
+  ttsState.maxWaiters = 6;
+  ttsState.idleCloseMs = 60000;
   (global as unknown as { WebSocket: unknown }).WebSocket = class implements Ws {
     static readonly OPEN = 1; static readonly CLOSED = 3; static readonly CLOSING = 2; static readonly CONNECTING = 0;
     readyState = 1;
@@ -106,5 +119,46 @@ describe('TTS 连接池借还', () => {
     invalidateTtsPool();
     expect(ttsPoolGeneration()).toBe(gen + 1);
     expect(getTtsConnStats().total).toBe(0);
+  });
+
+  describe('设置页改参数即时生效', () => {
+    it('连接池大小改 2：只建 2 条，第 3 段排队等归还', async () => {
+      ttsState.poolSize = 2;
+      const c1 = await acquireTtsConn(cfg);
+      const c2 = await acquireTtsConn(cfg);
+      expect(sockets.length).toBe(2);
+      const pending = acquireTtsConn(cfg);
+      expect(getTtsConnStats().queued).toBe(1);
+      expect(sockets.length).toBe(2); // 没新建第 3 条
+      c1!.release();
+      expect(await pending).not.toBeNull(); // 排队者拿到归还的连接
+      c2!.release();
+    });
+
+    it('排队上限改 1：满 1 个后再来直接返回 null', async () => {
+      ttsState.maxWaiters = 1;
+      const conns = await Promise.all(Array.from({ length: 6 }, () => acquireTtsConn(cfg)));
+      const pending = acquireTtsConn(cfg);
+      expect(getTtsConnStats().queued).toBe(1);
+      expect(await acquireTtsConn(cfg)).toBeNull(); // 超出上限：走 HTTP 兜底
+      expect(getTtsConnStats().queued).toBe(1);
+      for (const c of conns) c!.release();
+      expect(await pending).not.toBeNull();
+    });
+
+    it('等待超时改 1s：1s 后返回 null 走 HTTP 兜底', async () => {
+      jest.useFakeTimers();
+      try {
+        ttsState.acquireTimeoutMs = 1000;
+        const conns = await Promise.all(Array.from({ length: 6 }, () => acquireTtsConn(cfg)));
+        const pending = acquireTtsConn(cfg);
+        expect(getTtsConnStats().queued).toBe(1);
+        jest.advanceTimersByTime(1000);
+        expect(await pending).toBeNull();
+        for (const c of conns) c!.release();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 });
