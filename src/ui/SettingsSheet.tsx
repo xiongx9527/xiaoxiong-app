@@ -38,7 +38,9 @@ import {
 import { useMcpConfig, setMcpUrl, getDefaultMcpPath, fetchMcpInstances, buildMcpPathForInstance, type McpInstance } from '../core/mcpConfig';
 import { useApiKeyValue, setApiKeyValue } from '../core/apiKeyConfig';
 import { clearOAuthAll } from '../core/auth/oauthToken';
-import { clearMcpOAuthCache } from '../core/tools/mcpTool';
+import { clearMcpOAuthCache, initializeMcpNow } from '../core/tools/mcpTool';
+import { createLocalToolkit } from '../core/tools';
+import { refreshSkillsNow } from '../core/tools/remoteSkill';
 
 interface Props {
   visible: boolean;
@@ -192,6 +194,32 @@ export function SettingsSheet({ visible, onClose }: Props) {
   const [mcpInstances, setMcpInstances] = useState<McpInstance[]>([]);
   const [mcpFetching, setMcpFetching] = useState(false);
   const [mcpPickerOpen, setMcpPickerOpen] = useState(false);
+  // MCP「初始化」单按钮：一次完成强制重连 + 工具发现 + 技能刷新，结果只在弹框展示
+  const [mcpBusy, setMcpBusy] = useState(false);
+  const initMcp = () => {
+    if (mcpBusy) return;
+    setMcpBusy(true);
+    void (async () => {
+      try {
+        const s = await initializeMcpNow(createLocalToolkit(), true);
+        const sk = await refreshSkillsNow();
+        const tail = sk.count
+          ? t('settings.mcpSkillResult', { count: String(sk.count), source: sk.source })
+          : (sk.error ? t('settings.mcpSkillFail', { msg: sk.error }) : t('settings.mcpSkillEmpty'));
+        const detail = [
+          s.ready ? t('settings.mcpReady') : t('settings.mcpNotReady'),
+          t('settings.mcpToolCount', { count: String(s.tools) }),
+          t('settings.mcpResourceCount', { count: String(s.resources) }),
+          tail,
+        ].join(' · ');
+        Alert.alert(t('settings.mcpInit'), s.error ? `${t('settings.mcpToolFail', { msg: s.error })}\n${detail}` : detail);
+      } catch (e) {
+        Alert.alert(t('settings.mcpInit'), t('settings.mcpActionFail', { msg: (e as Error)?.message?.slice(0, 80) ?? '' }));
+      } finally {
+        setMcpBusy(false);
+      }
+    })();
+  };
   const apiKey = useApiKeyValue();
   const [apiKeyDraft, setApiKeyDraft] = useState(apiKey);
   useEffect(() => { setApiKeyDraft(apiKey); }, [apiKey]);
@@ -632,6 +660,18 @@ export function SettingsSheet({ visible, onClose }: Props) {
                 })}
               </View>
             ) : null}
+          </View>
+          {/* 单个红色「初始化」按钮：点击后结果只在弹框展示，行内不留文字 */}
+          <View style={styles.row}>
+            <TouchableOpacity
+              onPress={initMcp}
+              disabled={mcpBusy}
+              style={[styles.chip, { borderColor: '#ff6b6b', flex: 1, marginTop: 6 }]}
+            >
+              <Text style={[styles.chipText, { color: '#ff6b6b', fontSize: fs(m.fontSm), textAlign: 'center' }]}>
+                {mcpBusy ? t('settings.mcpBusy') : t('settings.mcpInit')}
+              </Text>
+            </TouchableOpacity>
           </View>
         </Group>
 

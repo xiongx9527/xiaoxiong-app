@@ -503,6 +503,37 @@ export function reconnectMcp(): void {
   session = null;
 }
 
+/** MCP 状态快照（设置页「初始化/工具/技能」按钮用） */
+export interface McpStatus {
+  /** 是否已完成握手 */
+  ready: boolean;
+  /** toolkit 中已注册的 MCP 工具数 */
+  tools: number;
+  /** resources/list 返回的 skill 资源数 */
+  resources: number;
+  error: string;
+}
+
+/** 读取当前 MCP 状态（不触发网络） */
+export function getMcpStatus(): McpStatus {
+  return {
+    ready: isMcpReady(),
+    tools: toolkitRef ? mcpToolCount(toolkitRef) : 0,
+    resources: mcpDebug.resources,
+    error: mcpDebug.lastError,
+  };
+}
+
+/**
+ * 设置页主动初始化/刷新 MCP：force=true 先强制重建会话（真正重新握手）。
+ * 传入的 toolkit 用于接收工具发现结果；下一轮对话会用真实 toolkit 再注册一次，session 复用。
+ */
+export async function initializeMcpNow(toolkit: Toolkit, force = false): Promise<McpStatus> {
+  if (force) reconnectMcp();
+  await initRemoteMcp(toolkit, config.mcp);
+  return getMcpStatus();
+}
+
 /** App 退出时停止探活。 */
 export function stopRemoteMcp(): void {
   stopped = true;

@@ -8,7 +8,7 @@
  *
  * 失败降级：任一环节失败只记 debug、返回空，绝不影响助手其余能力；按 retryCount 重试。
  */
-import { API_BASE, getApiKey } from '../../config';
+import { API_BASE, getApiKey, config } from '../../config';
 import { t } from '../i18n';
 import { withRetry } from '../utils/retry';
 import { isMcpReady, listMcpResources, readMcpResource, onMcpResourcesChanged } from './mcpTool';
@@ -137,6 +137,20 @@ export async function fetchSkillList(
     remoteSkillDebug.error = String((e as Error)?.message ?? e).slice(0, 80);
     return [];
   }
+}
+
+/** 设置页「技能」按钮：清缓存并重新拉清单，返回最新状态 */
+export async function refreshSkillsNow(): Promise<{ count: number; source: string; error: string; names: string }> {
+  skillUriCache.clear();
+  detailCache.clear();
+  const cfg = config.remoteSkills;
+  await fetchSkillList(cfg?.baseUrl, cfg?.apiKey, cfg?.retryCount ?? 2);
+  return {
+    count: remoteSkillDebug.count,
+    source: remoteSkillDebug.source,
+    error: remoteSkillDebug.error,
+    names: remoteSkillDebug.names,
+  };
 }
 
 /** 拉单个 skill 正文：MCP resource 优先（有 uri 时），否则 REST /skills/{name}，带缓存 */
