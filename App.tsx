@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Image, Modal, PermissionsAndroid, Platform, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { Alert, AppState, Image, Modal, PermissionsAndroid, Platform, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { LinearGradient } from 'expo-linear-gradient';
 import { buildVoiceSession } from './src/core/factory';
@@ -772,8 +772,20 @@ function App() {
         payload={dataReport ?? dataList}
         onClose={() => setDataPanelOpen(false)} // 返回只收起页面，小球保留；点小球 × 才彻底关闭
         onSelectQuestion={(question) => {
-          setDataReport(null); setDataList(null); setDataPanelOpen(false); // 追问前先关页面，避免挡住新一轮回答
-          void built.current?.session.submitQuestion(question);
+          Alert.alert(
+            t('card.followUpConfirmTitle'),
+            question,
+            [
+              { text: t('card.followUpCancel'), style: 'cancel' },
+              {
+                text: t('card.followUpOk'),
+                onPress: () => {
+                  setDataReport(null); setDataList(null); setDataPanelOpen(false); // 追问前先关页面，避免挡住新一轮回答
+                  void built.current?.session.submitQuestion(question);
+                },
+              },
+            ],
+          );
         }}
       />
       {/* 系统工具 open_link：用户确认后 App 内 WebView 打开链接，顶部返回关闭 */}

@@ -39,7 +39,7 @@ export function DataDetailView({ kind, payload, onClose, onSelectQuestion }: Omi
           <DataReportPanel
             payload={payload as DataReportPayload}
             onClose={onClose}
-            onSelectQuestion={onSelectQuestion ?? (() => undefined)}
+            onSelectQuestion={onSelectQuestion}
             noCollapse
             hideClose
             hideFullscreen

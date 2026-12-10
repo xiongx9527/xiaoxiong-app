@@ -36,13 +36,11 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
   const historyDays = useHistoryDays();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const listRef = useRef<ScrollViewInstance>(null);
-  // 消息变化/弹框打开时滚到最后一条
-  useEffect(() => {
-    if (visible && messages.length) {
-      const timer = setTimeout(() => listRef.current?.scrollToEnd({ animated: false }), 50);
-      return () => clearTimeout(timer);
-    }
-  }, [messages, visible]);
+  // 每次打开都默认滚到最新一条（底部）：内容布局完成后触发，避免 Modal 滑入动画期间滚不到位；
+  // 也避免关闭后再打开时停留在上次的滚动位置。
+  const onListLayout = () => {
+    if (visible && messages.length) listRef.current?.scrollToEnd({ animated: false });
+  };
   const [media, setMedia] = useState<MediaPayload | null>(null);
 
   useEffect(() => {
@@ -98,7 +96,12 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
             </TouchableOpacity>
           </View>
           {/* 消息列表 */}
-          <ScrollView ref={listRef} style={styles.body}>
+          <ScrollView
+            ref={listRef}
+            style={styles.body}
+            onContentSizeChange={onListLayout}
+            onLayout={onListLayout}
+          >
             {messages.length === 0 ? <Text style={[styles.empty, { color: c.textDim }]}>{t('history.empty')}</Text> : null}
             {messages.map((m, i) => {
               let mediaKind: 'report' | 'list' | 'timeout' | null = null;
