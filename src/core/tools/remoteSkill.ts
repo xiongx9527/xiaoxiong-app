@@ -206,15 +206,16 @@ function bigrams(s: string): Set<string> {
 }
 
 /**
- * 用 description 做意图匹配：≥1 个 bigram 重合即命中（如"推荐商品"含"推荐"命中好价）。
- * 闲聊误触发由 systemPrompt 的兜底约束解决（直接回答不调工具），不要在这里把门槛提到 2——
- * 否则"推荐商品"只重合 1 个，skill 正文不注入，LLM 不知道要调 show_data_list。
+ * 用 name + description 做意图匹配：≥1 个 bigram 重合即命中（如"推荐商品"含"推荐"命中好价）。
+ * 把 name 也纳入：部分 skill 名字自带语义（如"问数/好价"），问法里的词可能只在 name 出现、
+ * 不在 description 里，纳入后可多捞回一些漏命中，省掉 LLM 先 read_skill 再调工具的一轮往返。
+ * 闲聊误触发由 systemPrompt 的兜底约束解决（直接回答不调工具），门槛仍保持 1。
  */
 export function matchSkillsByText(text: string, skills: SkillSummary[]): SkillSummary[] {
   const q = bigrams(text);
   if (!q.size) return [];
   return skills.filter(s => {
-    const d = bigrams(s.description);
+    const d = bigrams(`${s.name} ${s.description}`);
     for (const g of q) if (d.has(g)) return true;
     return false;
   });
