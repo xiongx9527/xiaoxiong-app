@@ -17,7 +17,7 @@ import appConfig from '../../app.config.json';
 import { m } from './metrics';
 import { fs, setFontScale, useFontScale, FONT_SCALE_OPTIONS, onFontScaleChange, getFontColorKey, setFontColor, FONT_COLORS, FONT_COLOR_KEYS, getFontWeightKey, setFontWeight, FONT_WEIGHTS, FONT_WEIGHT_KEYS } from '../core/fontConfig';
 import { setBgMode, setBgImage, useBgMode, useBgImage, useBgThumb, onBgModeChange, getGlowIntensity, setGlowIntensity, type BgMode, type GlowIntensity } from '../core/bgConfig';
-import { setHistoryDays, useHistoryDays, HISTORY_DAY_OPTIONS } from '../core/historyConfig';
+import { useHistoryDays } from '../core/historyConfig';
 import * as ImagePicker from 'expo-image-picker';
 import { isDebug, setDebug, onDebugChange } from '../core/debugConfig';
 import { isAutoExitEnabled, setAutoExitEnabled, onAutoExitChange } from '../core/autoExitConfig';
@@ -45,6 +45,8 @@ import { refreshSkillsNow } from '../core/tools/remoteSkill';
 interface Props {
   visible: boolean;
   onClose: () => void;
+  /** 设置页「历史对话」入口：点击打开历史对话 */
+  onOpenHistory?: () => void;
 }
 
 /**
@@ -177,7 +179,7 @@ const ChangelogModal = memo(function ChangelogModal({ visible, onClose }: { visi
   );
 });
 
-export function SettingsSheet({ visible, onClose }: Props) {
+export function SettingsSheet({ visible, onClose, onOpenHistory }: Props) {
   const { tokens, mode } = useTheme(); // mode 响应式，切换主题立即更新选中态
   const fontScale = useFontScale();
   const [fontColorKey, setFontColorKey] = useState(getFontColorKey());
@@ -782,16 +784,14 @@ export function SettingsSheet({ visible, onClose }: Props) {
 
         {/* 历史对话 */}
         <Group {...groupProps(t('settings.groupHistory'), false)}>
-          <SettingRow label={t('settings.historyDays')} hint={t('settings.historyDaysHint')}>
-            <View style={styles.chips}>
-              {HISTORY_DAY_OPTIONS.map(d => (
-                <TouchableOpacity key={d} onPress={() => { void setHistoryDays(d); }}
-                  style={[styles.chip, selectedChip(historyDays === d)]}>
-                  <Text style={[styles.chipText, chipText(historyDays === d), { fontSize: m.fontSm }]}>{d}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-          </SettingRow>
+          <TouchableOpacity
+            onPress={() => { onClose(); onOpenHistory?.(); }}
+            style={[styles.row, { backgroundColor: tokens.cardBg, borderColor: tokens.cardBorder }]}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.rowLabel, { color: tokens.text, fontSize: fs(m.fontSm) }]}>{t('history.all')}</Text>
+            <Text style={[styles.chevron, { color: tokens.accent, fontSize: 18 }]}>›</Text>
+          </TouchableOpacity>
           <SettingRow label={t('settings.clearHistory')}>
             <View style={styles.clearBtns}>
               {([

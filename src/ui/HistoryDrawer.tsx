@@ -3,7 +3,7 @@
  * 有 payload 的消息（报表/列表）带按钮，点击弹框完整渲染。由首页右上角「+」菜单打开。
  */
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View, type ScrollViewInstance } from 'react-native';
+import { Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, type ScrollViewInstance } from 'react-native';
 import { sqlite, type ChatMessage } from '../core/storage/sqliteBridge';
 import { useHistoryDays } from '../core/historyConfig';
 import { t } from '../core/i18n';
@@ -18,6 +18,12 @@ interface Props {
   /** 由首页「+」菜单控制显示 */
   visible: boolean;
   onClose: () => void;
+  /** 初始是否「所有会话」模式（默认 true） */
+  initialAllSessions?: boolean;
+  /** 隐藏「当前会话/所有会话」tab（设置页「所有会话」入口用，只显示所有会话） */
+  hideTabs?: boolean;
+  /** 详情页追问回调：历史详情也显示追问列表，点条目关历史页并提交问题 */
+  onSelectQuestion?: (question: string) => void;
 }
 
 type MediaPayload = { type: 'report'; payload: DataReportPayload } | { type: 'list'; payload: DataListPayload };
@@ -30,26 +36,67 @@ function formatMessageTime(ts: number): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
-export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose }: Props) {
+export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose, initialAllSessions, hideTabs, onSelectQuestion }: Props) {
   const { tokens: c } = useTheme();
-  const [allSessions, setAllSessions] = useState(false);
+  // 历史页内两个 tab：当前会话 / 所有会话（默认跟随入口 initialAllSessions）
+  const [allSessions, setAllSessions] = useState(initialAllSessions ?? true);
   const historyDays = useHistoryDays();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // 查询：关键词本地过滤 + 时间范围（仅「所有会话」用；天数走 getRecentHistory）
+  const [query, setQuery] = useState('');
+  const [daysFilter, setDaysFilter] = useState<number>(historyDays);
+  // 分页：只渲染最近 pageSize 条，向上滑到顶部自动加载更早的一页（保持位置）
+  const PAGE_SIZE = 30;
+  const [page, setPage] = useState(1);
   const listRef = useRef<ScrollViewInstance>(null);
-  // 每次打开都默认滚到最新一条（底部）：内容布局完成后触发，避免 Modal 滑入动画期间滚不到位；
-  // 也避免关闭后再打开时停留在上次的滚动位置。
-  const onListLayout = () => {
-    if (visible && messages.length) listRef.current?.scrollToEnd({ animated: false });
+  const loadMoreLock = useRef(false);
+  const restoreOffset = useRef<number | null>(null);
+  const initialScroll = useRef(true);
+  // onContentSizeChange：首次打开滚到最新（底部）；加载更早后恢复滚动位置（距底部距离不变）
+  const onContentSize = (_w: number, contentHeight: number) => {
+    if (restoreOffset.current !== null) {
+      const distFromBottom = restoreOffset.current;
+      restoreOffset.current = null;
+      listRef.current?.scrollTo({ y: Math.max(0, contentHeight - distFromBottom), animated: false });
+      loadMoreLock.current = false;
+      return;
+    }
+    if (initialScroll.current && visible && pagedMessages.length) {
+      initialScroll.current = false;
+      listRef.current?.scrollToEnd({ animated: false });
+    }
   };
   const [media, setMedia] = useState<MediaPayload | null>(null);
+
+  // 切换范围/查询条件时回到第 1 页，并重新滚到最新
+  useEffect(() => {
+    setPage(1);
+    initialScroll.current = true;
+    restoreOffset.current = null;
+    loadMoreLock.current = false;
+  }, [allSessions, query, daysFilter, currentSessionId]);
 
   useEffect(() => {
     if (!allSessions) {
       void sqlite.getHistory(currentSessionId, 100).then(setMessages);
     } else {
-      void sqlite.getRecentHistory(historyDays, 200).then(setMessages);
+      void sqlite.getRecentHistory(daysFilter, 300).then(setMessages);
     }
-  }, [allSessions, currentSessionId, historyDays, refreshTick]);
+  }, [allSessions, currentSessionId, daysFilter, refreshTick]);
+  // 关键词过滤（本地，不查库）：用户问题/回复内容包含 query 即命中；空 query 不过滤
+  const visibleMessages = query.trim()
+    ? messages.filter(m => m.content.toLowerCase().includes(query.trim().toLowerCase()))
+    : messages;
+  // 分页：只渲染最近 page*PAGE_SIZE 条（最新在底部），向上滑到顶部加载更早的一页
+  const pagedMessages = visibleMessages.slice(Math.max(0, visibleMessages.length - page * PAGE_SIZE));
+  const hasOlder = page * PAGE_SIZE < visibleMessages.length;
+  // 向上滑到顶部加载更早：记住加载前的高度与位移，内容变高后用「新增高度」回滚，保持视觉位置连续
+  const loadEarlier = (contentHeight: number, offsetY: number) => {
+    if (!hasOlder || loadMoreLock.current) return;
+    loadMoreLock.current = true;
+    restoreOffset.current = contentHeight - offsetY; // 距底部的距离，加载后据此回滚
+    setPage(p => p + 1);
+  };
 
   // 查看数据详情：在同一个 Modal 内切换内容（iOS 上两个 Modal 快速 present/dismiss 会崩）
   const openMedia = (raw: string) => {
@@ -68,6 +115,7 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
             kind={media.type}
             payload={media.payload}
             onClose={() => setMedia(null)}
+            onSelectQuestion={onSelectQuestion}
           />
         ) : (
         <View style={[styles.pageRoot, { backgroundColor: c.bg }]}>
@@ -80,8 +128,8 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
           </View>
           <View style={styles.pageBody}>
             <>
-          {/* 范围切换：当前会话 / 所有会话 */}
-          <View style={styles.scopeRow}>
+          {/* 范围切换：当前会话 / 所有会话（hideTabs 时不显示，只保留所有会话列表） */}
+          {!hideTabs ? <View style={styles.scopeRow}>
             <TouchableOpacity
               onPress={() => setAllSessions(false)}
               style={[styles.scopeBtn, { borderColor: allSessions ? c.border : c.accent }, !allSessions && { backgroundColor: `rgba(${c.accentRgb},0.2)` }]}
@@ -94,16 +142,49 @@ export function HistoryDrawer({ currentSessionId, refreshTick, visible, onClose 
             >
               <Text style={{ color: allSessions ? c.accent : c.textDim, fontSize: 11 }}>{t('history.all')}</Text>
             </TouchableOpacity>
+          </View> : null}
+          {/* 查询栏：关键词搜索 + 时间范围（时间范围仅「所有会话」有意义） */}
+          <View style={styles.queryBar}>
+            <TextInput
+              value={query}
+              onChangeText={setQuery}
+              placeholder={t('history.searchPlaceholder')}
+              placeholderTextColor={c.textDim}
+              style={[styles.searchInput, { color: c.text, borderColor: c.border, backgroundColor: c.cardBg }]}
+              autoCorrect={false}
+            />
+            {allSessions ? (
+              <View style={styles.dayFilters}>
+                {[1, 3, 7, 365].map(d => (
+                  <TouchableOpacity
+                    key={d}
+                    onPress={() => setDaysFilter(d)}
+                    style={[styles.dayChip, { borderColor: daysFilter === d ? c.accent : c.border }, daysFilter === d && { backgroundColor: `rgba(${c.accentRgb},0.2)` }]}
+                  >
+                    <Text style={{ color: daysFilter === d ? c.accent : c.textDim, fontSize: 11 }}>
+                      {d === 365 ? t('history.allTime') : t('history.days', { n: String(d) })}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            ) : null}
           </View>
           {/* 消息列表 */}
           <ScrollView
             ref={listRef}
             style={styles.body}
-            onContentSizeChange={onListLayout}
-            onLayout={onListLayout}
+            onContentSizeChange={onContentSize}
+            onScroll={e => {
+              const { contentOffset, contentSize } = e.nativeEvent;
+              // 滑到顶部且还有更早的：加载下一页（在顶部追加，视觉位置保持不变）
+              if (contentOffset.y <= 8 && hasOlder && contentSize.height > 0) {
+                loadEarlier(contentSize.height, contentOffset.y);
+              }
+            }}
+            scrollEventThrottle={100}
           >
-            {messages.length === 0 ? <Text style={[styles.empty, { color: c.textDim }]}>{t('history.empty')}</Text> : null}
-            {messages.map((m, i) => {
+            {pagedMessages.length === 0 ? <Text style={[styles.empty, { color: c.textDim }]}>{query.trim() ? t('history.noMatch') : t('history.empty')}</Text> : null}
+            {pagedMessages.map((m, i) => {
               let mediaKind: 'report' | 'list' | 'timeout' | null = null;
               if (m.payload) {
                 try {
@@ -154,6 +235,11 @@ const styles = StyleSheet.create({
   title: { fontSize: 13, fontWeight: '600' },
   scopeRow: { flexDirection: 'row', gap: 6, paddingHorizontal: 8, paddingVertical: 6 },
   scopeBtn: { flex: 1, paddingVertical: 6, alignItems: 'center', borderRadius: 6, borderWidth: 1 },
+  queryBar: { paddingHorizontal: 8, paddingBottom: 6 },
+  searchInput: { borderWidth: 1, borderRadius: 8, paddingVertical: 8, paddingHorizontal: 10, fontSize: 12 },
+  dayFilters: { flexDirection: 'row', gap: 6, marginTop: 6 },
+  dayChip: { paddingVertical: 5, paddingHorizontal: 12, borderRadius: 999, borderWidth: 1 },
+  moreBtn: { alignSelf: 'center', paddingVertical: 8, paddingHorizontal: 20, marginTop: 4, marginBottom: 8, borderRadius: 999, borderWidth: 1 },
   body: { flex: 1, paddingHorizontal: 8, paddingVertical: 6 },
   empty: { textAlign: 'center', padding: 20, fontSize: 12 },
   msg: { padding: 8, borderRadius: 8, marginBottom: 6 },

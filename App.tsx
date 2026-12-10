@@ -146,6 +146,8 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false); // 右上角「+」展开菜单
   const [historyModalOpen, setHistoryModalOpen] = useState(false); // 历史对话弹框（由「+」打开）
+  const [historyAllSessions, setHistoryAllSessions] = useState(true); // 历史弹框是否「所有会话」模式
+  const [historyHideTabs, setHistoryHideTabs] = useState(false); // 设置页入口隐藏 tab，只显示所有会话
   const lastTapRef = useRef(0); // 防快速点击
   const ttsFailedRef = useRef(false); // 本轮 TTS 是否已失败（防止迟到 ttsEnd 把 failed 覆盖成 done）
   const [diag, setDiag] = useState(t('debug.initializing'));
@@ -468,6 +470,25 @@ function App() {
     }
   }, [state.reply, state.replyDone, ttsStatus, events.length]);
 
+  // 追问统一入口（首页报表 / 历史详情共用）：确认后关页面并提交问题，避免页面挡住新一轮回答
+  const confirmFollowUp = (question: string) => {
+    Alert.alert(
+      t('card.followUpConfirmTitle'),
+      question,
+      [
+        { text: t('card.followUpCancel'), style: 'cancel' },
+        {
+          text: t('card.followUpOk'),
+          onPress: () => {
+            setDataReport(null); setDataList(null); setDataPanelOpen(false);
+            setHistoryModalOpen(false); // 历史详情追问：关历史页
+            void built.current?.session.submitQuestion(question);
+          },
+        },
+      ],
+    );
+  };
+
   const handleOrb = () => {
     // 准备中/加载失败（KWS 模型未就绪）不响应点击
     const phaseNow = built.current?.session.currentPhase;
@@ -617,7 +638,7 @@ function App() {
 
   // 设置页是独立全屏页面：打开时不渲染主界面（避免两层叠加）
   if (settingsOpen) {
-    return <SettingsSheet visible onClose={() => setSettingsOpen(false)} />;
+    return <SettingsSheet visible onClose={() => setSettingsOpen(false)} onOpenHistory={() => { setHistoryAllSessions(true); setHistoryHideTabs(true); setHistoryModalOpen(true); }} />;
   }
 
   // 网络提示：弱/连不上时显示；调试模式永远显示四级状态（强/中/弱/连不上）
@@ -672,7 +693,7 @@ function App() {
             <TouchableOpacity
               style={styles.plusMenuItem}
               activeOpacity={0.7}
-              onPress={() => { setPlusMenuOpen(false); setHistoryModalOpen(true); }}
+              onPress={() => { setPlusMenuOpen(false); setHistoryAllSessions(true); setHistoryHideTabs(false); setHistoryModalOpen(true); }}
             >
               <Text style={{ color: c.text, fontSize: 14 }}>☰ {t('history.title')}</Text>
             </TouchableOpacity>
@@ -682,10 +703,14 @@ function App() {
       {/* 历史对话弹框：由右上角「+」打开 */}
       {built.current ? (
         <HistoryDrawer
+          key={`${historyAllSessions ? 'all' : 'current'}-${historyHideTabs ? 'notabs' : 'tabs'}`}
           currentSessionId={built.current.session.id}
           refreshTick={historyTick}
           visible={historyModalOpen}
           onClose={() => setHistoryModalOpen(false)}
+          initialAllSessions={historyAllSessions}
+          hideTabs={historyHideTabs}
+          onSelectQuestion={confirmFollowUp}
         />
       ) : null}
 
@@ -771,22 +796,7 @@ function App() {
         kind={dataReport ? 'report' : 'list'}
         payload={dataReport ?? dataList}
         onClose={() => setDataPanelOpen(false)} // 返回只收起页面，小球保留；点小球 × 才彻底关闭
-        onSelectQuestion={(question) => {
-          Alert.alert(
-            t('card.followUpConfirmTitle'),
-            question,
-            [
-              { text: t('card.followUpCancel'), style: 'cancel' },
-              {
-                text: t('card.followUpOk'),
-                onPress: () => {
-                  setDataReport(null); setDataList(null); setDataPanelOpen(false); // 追问前先关页面，避免挡住新一轮回答
-                  void built.current?.session.submitQuestion(question);
-                },
-              },
-            ],
-          );
-        }}
+        onSelectQuestion={confirmFollowUp}
       />
       {/* 系统工具 open_link：用户确认后 App 内 WebView 打开链接，顶部返回关闭 */}
       <Modal visible={!!linkUrl} animationType="slide" onRequestClose={() => setLinkUrl(null)}>
