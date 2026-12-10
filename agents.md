@@ -117,15 +117,17 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - 三种图表数值样式统一：字号 11 + 普通文字色 `c.text`。多 Y 系列时显示图例（色块 + 指标名，如平均分/最高分/最低分）。
 - 数据模型仿 app-product：chart 第一列 x、其余全数值列 y；`chartType` 仅 column/bar/line，pie/无数值 y 回退明细表；纯函数在 `src/core/report/chartModel.ts`。
 - 报表与数据列表**互斥**：收到 `dataReport` 自动清 `dataList`，反之亦然（App.tsx 两处 onEvent 都做了）。
-- 追问（`followUps`）**内嵌在报表里**（不是侧边 DataListPanel），点条目直接追问；报表/列表可收缩成小球（报表球主题色 `▥`、列表球暖橙 `☰`，都靠右），历史弹框里用 `noCollapse` 禁止收缩。
+- 追问（`followUps`）**内嵌在报表里**（不是侧边 DataListPanel），点条目先弹确认框、确认后关页面并提交问题（首页与历史详情共用 `confirmFollowUp`）；报表/列表可收缩成小球（报表球主题色 `▥`、列表球暖橙 `☰`，都靠右），详情页用 `noCollapse` 禁收缩、`hideFullscreen` 隐藏 ⛶。
 - 数据模型：报表不跨轮（新一轮 `asr.final` 清空 dataReport）。不碰音频链路（音量红线）。
 
-## 历史对话（2026-12-06）
+## 历史对话（2026-12-10 更新）
 
-- **持久化**：`src/core/storage/sqliteBridge.ts`（expo-sqlite，`xiaoxiong.db`）的 `chat_history` 表存 role/content/created_at/payload。`VoiceSession` 在识别/回答时写入，报表/列表 payload 在 `emit('dataReport'/'dataList')` 时暂存到 `pendingMediaPayload`，随 assistant 回复一起落库（事件顺序：payload 早于回复存库，不能在 App 层 attach）。
+- **持久化**：`src/core/storage/sqliteBridge.ts`（expo-sqlite，`xiaoxiong.db`）的 `chat_history` 表存 role/content/created_at/payload。`VoiceSession` 在识别/回答时写入，报表/列表 payload 在 `emit('dataReport'/'dataList')` 时暂存到 `pendingMediaPayload`，随 assistant 回复一起落库（事件顺序：payload 早于回复存库，不能在 App 层 attach）。followUps 在 payload 内一起存库。
 - **LLM 回复合并**：`onSentence` 逐句累积到 `pendingAssistantText`，结束时合并存一条（不逐句存）；超时也把已吐的字合并存一条并标记 `[回答超时]`。
-- **侧栏** `src/ui/HistoryDrawer.tsx`：首页左侧常驻，默认收起成小圆球（主题色实心 + ☰），点开显示。范围可切「当前会话 / 所有会话」；所有会话只显示近 N 天（默认 3，配置在 `app.config.json` 的 `history.days`，也可在设置页改并持久化）。有 payload 的小熊消息带「查看数据详情」按钮，点开弹框完整渲染报表/列表（用户消息不显示按钮）。弹框正中间、尺寸大、用 `noCollapse` 禁收缩。
-- **设置页「历史对话」Group**：显示开关（`src/core/historyConfig.ts`，持久化 + 响应式）、保留天数（1/3/7/15/30）、清除历史（清除所有/一周/一月/清理保留天数前，红色按钮一行）。
+- **入口**：首页右上角「+」菜单里的「历史对话」（带 tab，默认所有会话）；设置页「历史对话」Group 的「所有会话 ›」入口（隐藏 tab，只显示所有会话）。曾经的左侧常驻侧栏、显示开关均已移除。
+- **历史页** `src/ui/HistoryDrawer.tsx`：Modal 内两个 tab「当前会话 / 所有会话」（设置页入口可 `hideTabs`）。两者都支持关键词搜索；所有会话支持时间筛选（近 1/3/7 天 / 全部，状态 `daysFilter`）、向上滑到顶部加载更早的分页（每页 30 条，用 `onContentSizeChange` 保持滚动位置）；每次打开默认滚到最新。时间筛选替代了原先设置页的「显示天数」。
+- **历史详情**：与首页小圆球共用 `DataDetailView`（`src/ui/DataDetailPage.tsx`，无 Modal 版），必须放在同一个 Modal 内切换（iOS 两个 Modal 快速 present/dismiss 会崩）。历史详情也显示追问列表并支持追问：App 传 `onSelectQuestion={confirmFollowUp}`（带确认框、关页面、提交问题）。`DataReportPanel` 的 `onSelectQuestion` 不传时追问区不渲染（不要传空函数占位——truthy 会错误显示但点了没反应）。
+- **设置页「历史对话」Group**：仅「所有会话 ›」入口 + 清除历史（清除所有/一周/一月/清理保留天数前，红色按钮一行）；显示天数开关已去掉（历史页有时间筛选）。
 - **Hooks 规则**：`DataListPanel` / `DataReportPanel` 的 `if (collapsed) return` 必须在所有 hooks 之后——否则收缩切换时 hooks 数量变化会崩（实测崩溃）。
 
 ## 版本与更新说明（2026-12-06）
@@ -196,7 +198,7 @@ npm run rollback -- ios|android|all github|appstore|market [tag] [--dry-run] [--
 - **OAuth redirect_uri 按环境隔离（规范方案）**：服务端 `oauth_authorize_url(redirect_uri)` 与 `oauth_exchange_code(code, redirect_uri)` 均接受且要求 redirect_uri 一致（2026-12-07 MCP 文档更新）。客户端 `getOAuthCallbackUrl()` 按 `APP_ENV` 生成 `xiaoxiongapp-{env}://oauth/callback`，两处工具调用都传它——不要改回客户端改写 URL 的猜测方案。Android scheme 由 `sync_app_config.py` 按 `APP_ENV` 写 `AndroidManifest.xml`。
 - **MCP 端点可在设置页配置**：`app.config.json` 里 `mcp.path`（如 `/mcp/`）是路径，**host 取 API_BASE**（所有 ASR/LLM/TTS 共用），不要写完整 URL。`src/core/mcpConfig.ts` 持久化覆盖 path（AsyncStorage），留空=使用默认；设置页「MCP配置」组可填 path / 用「获取实例」拉 `GET /mcp/instances` 选实例（自动拼 `/mcp/{slug}/`）/ 保存重连。`config/index.ts` 构造 `config.mcp.url = API_BASE + path`（兼容外部注入的完整 url）。`initRemoteMcp` 用 url 字符串检测变化并自动重建会话（不要用 cfg 对象引用做幂等判断，每轮是新对象）。客户端目前只实现 Streamable HTTP，SSE 未实现。
 - **API Key 在设置页配置**：`src/core/apiKeyConfig.ts` 存 SecureStore（敏感信息不落明文 AsyncStorage），留空=使用编译时注入的默认值。设置页「账号安全」组可填 API Key + 清除授权（OAuth token）。`getApiKey()` 优先读运行时覆盖值，改完对所有接口即时生效。
-- **设置页分组顺序（2026-12-10 更新）**：通用设置 → 唤醒设置 → 语音检测 → MCP配置 → 思考回答 → 语音合成 → 历史对话 → 账号安全 → 缓存管理 → 应用信息 → 其他设置（最后）。「显示历史对话」开关已移除（历史并入右上角「+」菜单）；MCP「初始化」按钮与「清理全部缓存」同款样式（透明底红字铺满）；「保留天数」改名「显示天数」。除「其他设置」内按钮外，各分组默认收起；新增分组注意别插错位置。文案走 i18n（新 key 中英文双补，不要硬编码中文）。
+- **设置页分组顺序（2026-12-10 更新）**：通用设置 → 唤醒设置 → 语音检测 → MCP配置 → 思考回答 → 语音合成 → 历史对话 → 账号安全 → 缓存管理 → 应用信息 → 其他设置（最后）。「显示历史对话」开关已移除（历史并入右上角「+」菜单）；MCP「初始化」按钮与「清理全部缓存」同款样式（透明底红字铺满）；「保留天数/显示天数」开关整个去掉（历史页内已有时间筛选）。历史对话分组有「所有会话 ›」入口。除「其他设置」内按钮外，各分组默认收起；新增分组注意别插错位置。文案走 i18n（新 key 中英文双补，不要硬编码中文）。
 - **其他设置组两个按钮**：左边「重启应用」、右边「恢复默认」（文案 `settings.restartApp` / `settings.resetDefault`），都红色、中间竖线分隔。重启按钮先弹确认框（`settings.restartAppConfirm`）；Android 用 `react-native-restart`（`ProcessPhoenix` 真重启进程，release 有效），iOS release 下 `RCTTriggerReloadCommandListeners` 不生效，只弹「请重启应用使设置生效」提示。新增该原生模块后两端都需完整构建一次（Android gradle 自动链接、iOS 完整构建脚本 `build-ios-ipa.sh` 会自动 pod install：`bundle check` 通过时走 `bundle exec pod install`，否则用 `POD_BIN` 绝对路径（默认 `/Users/xiongxiao/.gem/ruby/2.6.0/bin/pod`，本机 `pod` 不在 PATH）。**不要加 `RUBYOPT=-rlogger`** 去修系统 pod 的 `Logger` 未定义错误——会预加载系统 logger 1.3.0，与 Gemfile 要求的 logger 1.7.0 冲突导致 `Gem::LoadError`；用 `bundle exec pod` 即可）。恢复默认走 `resetAllSettings()` 清 `app.*` 偏好后提示重启。
 - Android 只打真机架构：`android/gradle.properties` 的 `reactNativeArchitectures=armeabi-v7a,arm64-v8a`，**不要加回 x86/x86_64**（模拟器架构，白占 63MB）。Android `.so` 在 APK 里是 Stored 不压缩（系统要求 mmap），所以包比 iOS 大是平台机制，不是打包失误。
 - 安装用 `ios-deploy`，不要用 `npm run install:ios`（devicectl 不认旧 UDID，实测报 `The specified device was not found`）。
@@ -253,6 +255,7 @@ npm start
 - `app.json` 由同步脚本生成，`index.js` 从它读取 moduleName；无需手动改。
 - 不使用 xcconfig 注入签名配置：`baseConfigurationReference` 会被 `pod install` 覆写，签名设置直接写在 `project.pbxproj` 的 build settings 里。
 - `build/`、`Pods/`、`node_modules/` 已被 gitignore，打包产物不入库。
+- 数据小圆球 90s 倒计时（`App.tsx`）：用绝对到期时间 `peekDeadline` + 数据引用版本 `peekSource`，**归零 tick 绝不 setDataPeekRemaining(0)**（会晚到覆盖新数据的 90 重置，导致新圆球不倒计时）；归零只按引用清「当前这份」数据，新数据（同类/异类）到达无条件重置到期时间。开关详情页沿用原到期时间，不重置。
 
 ## 真机闪退问题（未解决，待官方库）
 
