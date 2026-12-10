@@ -140,7 +140,7 @@ ASR / LLM / TTS 均走 API，不需要本地模型；`llama.rn` 因无实际使�
 - VAD 设置合并：`src/core/vadConfig.ts` 只保留「灵敏度」一个档位（low/medium/high），一档决定 margin/底噪倍数/阈值下限三元组；原「底噪倍数」「音量下限」两个设置已删（功能重叠）。分组名「语音检测(VAD)」改为「语音检测」。
 - LLM 两层超时都是 30s：上层 `Promise.race`（`llmTimeoutMs`）和底层 `xhr.timeout`。超时提示（红字 + 语音）**前置**，不等数据抢救。
 - 超时数据抢救：`RnChatModel` 在 abort/ontimeout 回调调 `rescue()`，把 `xhr.responseText` 未解析部分 + `lineBuffer` 残留半行解析入队；`VoiceSession` 超时 catch 等最多 1.5s 让 rescue 数据吐完再存历史，保证数据完整。
-- 闲聊不误触发问数：`matchSkillsByText` 要求 ≥2 个 bigram 重合（之前 1 个就命中）；systemPrompt 加闲聊兜底（直接回答不调工具/不读 skill）。
+- 闲聊不误触发问数：`matchSkillsByText` 统计问题与 skill 的 `name + description` 的 bigram 重合数，**只取重合数最高的 skill**（并列保留；2026-12-10 从「≥1 即命中」改为「取最优」，消除「用 askdata 查」多命中把无关正文注入 prompt）；闲聊不命中由 systemPrompt 兜底（直接回答不调工具/不读 skill）。服务端 `/skills` 的 `askdata-query` description 已补口语关键词（多少/班/单/订单/各年级等）。排查见 `docs/MCP_REMOTE_SKILL.md`「问数实现与命中排查」。
 
 ## 构建 / 安装 / 发布 / 撤销脚本
 
@@ -196,7 +196,7 @@ npm run rollback -- ios|android|all github|appstore|market [tag] [--dry-run] [--
 - **OAuth redirect_uri 按环境隔离（规范方案）**：服务端 `oauth_authorize_url(redirect_uri)` 与 `oauth_exchange_code(code, redirect_uri)` 均接受且要求 redirect_uri 一致（2026-12-07 MCP 文档更新）。客户端 `getOAuthCallbackUrl()` 按 `APP_ENV` 生成 `xiaoxiongapp-{env}://oauth/callback`，两处工具调用都传它——不要改回客户端改写 URL 的猜测方案。Android scheme 由 `sync_app_config.py` 按 `APP_ENV` 写 `AndroidManifest.xml`。
 - **MCP 端点可在设置页配置**：`app.config.json` 里 `mcp.path`（如 `/mcp/`）是路径，**host 取 API_BASE**（所有 ASR/LLM/TTS 共用），不要写完整 URL。`src/core/mcpConfig.ts` 持久化覆盖 path（AsyncStorage），留空=使用默认；设置页「MCP配置」组可填 path / 用「获取实例」拉 `GET /mcp/instances` 选实例（自动拼 `/mcp/{slug}/`）/ 保存重连。`config/index.ts` 构造 `config.mcp.url = API_BASE + path`（兼容外部注入的完整 url）。`initRemoteMcp` 用 url 字符串检测变化并自动重建会话（不要用 cfg 对象引用做幂等判断，每轮是新对象）。客户端目前只实现 Streamable HTTP，SSE 未实现。
 - **API Key 在设置页配置**：`src/core/apiKeyConfig.ts` 存 SecureStore（敏感信息不落明文 AsyncStorage），留空=使用编译时注入的默认值。设置页「账号安全」组可填 API Key + 清除授权（OAuth token）。`getApiKey()` 优先读运行时覆盖值，改完对所有接口即时生效。
-- **设置页分组顺序（2026-12-08 定稿）**：通用设置 → 唤醒设置 → 语音检测 → MCP配置 → 思考回答 → 历史对话 → 账号安全 → 其他设置 → 应用信息（最后）。除「其他设置」内按钮外，各分组默认收起；新增分组注意别插错位置。文案走 i18n（新 key 中英文双补，不要硬编码中文）。
+- **设置页分组顺序（2026-12-10 更新）**：通用设置 → 唤醒设置 → 语音检测 → MCP配置 → 思考回答 → 语音合成 → 历史对话 → 账号安全 → 缓存管理 → 应用信息 → 其他设置（最后）。「显示历史对话」开关已移除（历史并入右上角「+」菜单）；MCP「初始化」按钮与「清理全部缓存」同款样式（透明底红字铺满）；「保留天数」改名「显示天数」。除「其他设置」内按钮外，各分组默认收起；新增分组注意别插错位置。文案走 i18n（新 key 中英文双补，不要硬编码中文）。
 - **其他设置组两个按钮**：左边「重启应用」、右边「恢复默认」（文案 `settings.restartApp` / `settings.resetDefault`），都红色、中间竖线分隔。重启按钮先弹确认框（`settings.restartAppConfirm`）；Android 用 `react-native-restart`（`ProcessPhoenix` 真重启进程，release 有效），iOS release 下 `RCTTriggerReloadCommandListeners` 不生效，只弹「请重启应用使设置生效」提示。新增该原生模块后两端都需完整构建一次（Android gradle 自动链接、iOS 完整构建脚本 `build-ios-ipa.sh` 会自动 pod install：`bundle check` 通过时走 `bundle exec pod install`，否则用 `POD_BIN` 绝对路径（默认 `/Users/xiongxiao/.gem/ruby/2.6.0/bin/pod`，本机 `pod` 不在 PATH）。**不要加 `RUBYOPT=-rlogger`** 去修系统 pod 的 `Logger` 未定义错误——会预加载系统 logger 1.3.0，与 Gemfile 要求的 logger 1.7.0 冲突导致 `Gem::LoadError`；用 `bundle exec pod` 即可）。恢复默认走 `resetAllSettings()` 清 `app.*` 偏好后提示重启。
 - Android 只打真机架构：`android/gradle.properties` 的 `reactNativeArchitectures=armeabi-v7a,arm64-v8a`，**不要加回 x86/x86_64**（模拟器架构，白占 63MB）。Android `.so` 在 APK 里是 Stored 不压缩（系统要求 mmap），所以包比 iOS 大是平台机制，不是打包失误。
 - 安装用 `ios-deploy`，不要用 `npm run install:ios`（devicectl 不认旧 UDID，实测报 `The specified device was not found`）。

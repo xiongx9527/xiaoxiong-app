@@ -107,3 +107,39 @@ Streamable HTTP 走单端点 `/mcp/`，响应可能是 `text/event-stream`（从
 - 任一失败都不阻塞本地语音闭环。
 
 调试面板（debug 模式）显示 `MCP:<cfg>/<phase> toolsN resN cliN sid:... err:...`，分别对应配置、阶段、工具数、资源数、客户端数、会话 id、最近错误。
+
+## 问数实现与命中排查
+
+### 命中机制（为什么有时慢一轮）
+
+`loadSkillAddon()`（`src/core/ai/RnAiHandler.ts`）每轮按用户问题匹配 skill：
+
+- **命中**：把对应 skill 正文注入 systemPrompt → LLM 第 1 轮就调对问数工具（快）；
+- **未命中**：只注入 skill 清单（manifest）+ `read_skill` 提示 → LLM 第 1 轮先调 `read_skill` 读正文，第 2 轮才调问数工具（多一轮往返，表现为「问数慢」）。
+
+匹配函数 `matchSkillsByText()`（`src/core/tools/remoteSkill.ts`）：把问题与每个 skill 的 `name + description` 转成汉字 bigram（相邻两字），统计重合数，**只保留重合数最高的 skill**（并列保留）。name 参与匹配是为了捞回「问法里的词只在名字里出现」的漏命中；取最高是为了避免「用 askdata 查」这类宽泛问法同时命中多个 skill、把无关正文一起塞进 prompt。
+
+### 服务端 description 关键词覆盖（关键）
+
+命中率主要取决于服务端 `/skills` 返回的 description，App 侧改不了。关键词要**口语化、覆盖高频问法**，用 `/` 分隔。当前 `askdata-query` description（2026-12-10 补过）：
+
+```
+统计/报表/数量/成绩/多少/几个/班/单/卖了/销售额/订单/各年级等数据查询：调用 askdata MCP 工具查真实数据，结果由报表展示区渲染
+```
+
+- 冒号前是匹配关键词（缺「多少/班/单/订单」时，「各年级有多少班」「昨天卖了多少单」会漏命中）；
+- 冒号后是操作指引（告诉 LLM 调哪个工具、结果怎么展示），**不要删**。
+
+线上检查：`curl -sS https://25946kt718.goho.co/skills | python3 -m json.tool | grep -A2 askdata`
+
+### 快速排查步骤
+
+1. **确认 App 拉到最新清单**：debug 面板看 `SKILL:<数量>(<来源>) [names]`。清单有 5 分钟缓存（`refreshMs`），服务端改了 description 后需杀 App 重启或等缓存过期。
+2. **看每轮命中**：debug 面板 `SKILL-match:<name>`（`remoteSkillDebug.lastMatch`）显示最近一次问题命中的 skill。实测「各年级有多少班」应为 `askdata-query`；若显示 `(无)` 或走了 `read_skill`，说明 description 关键词没覆盖该问法。
+3. **确认 MCP 工具已发现**：`MCP:.../gotN toolsN`（N 应 > 0，当前线上 22 个）。工具数为 0 时问数必然失败。
+4. **确认授权**：问数需 OAuth token，`OAUTH-state` 显示 token 状态；未授权会弹确认框，授权后自动续问。
+
+### 已做的提速（2026-12-10）
+
+- `initRemoteMcp` 与 `loadSkillAddon` 改为 `Promise.all` 并行，省一次握手往返；
+- skill 匹配纳入 name，并按重合度取最优，既捞回漏命中又消除多命中的无关正文注入。
