@@ -114,6 +114,11 @@ Skill 正文由服务端维护，通过 `skill://` MCP resources 暴露，客户
 4. **低端 Android**：RAM ≤ 4GB 时 `n_gpu_layers` 必须为 0，否则 Metal/OpenCL 缓冲区分配会崩溃。
 5. **Expo**：原生模块不支持 Expo Go，如需 Expo 必须先 `expo prebuild` 进入 bare workflow。
 
+## 支持平台与最低版本
+
+- **iOS 最低 16.4**：硬约束来自 KWS 唤醒库 `@siteed/sherpa-onnx.rn`（podspec 声明 `ios: 16.4`，预编译静态库）。配置在 `ios/Podfile` 的 `platform :ios, '16.4'` 与 `ios/xiaoxiongApp.xcodeproj/project.pbxproj` 的 `IPHONEOS_DEPLOYMENT_TARGET`。低于 16.4 的设备（如 iOS 15.1 的 iPhone 8）无法安装；升级到 16.4+ 或降级唤醒库才可覆盖。
+- **Android 最低 API 24（Android 7.0）**：`android/build.gradle` 的 `minSdkVersion = 24`（targetSdk 36 / compileSdk 37）。
+
 ## 历史对话与数据报表
 
 - 首页右上角「+」菜单：⚙ 设置 / ☰ 历史对话；设置页「历史对话」分组也提供「所有会话 ›」入口（进去只显示所有会话）。

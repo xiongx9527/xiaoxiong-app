@@ -251,6 +251,7 @@ npm start
 
 ## 注意事项
 
+- **最低版本**：iOS 最低 16.4（KWS 库 `@siteed/sherpa-onnx.rn` 的 podspec 硬约束，预编译静态库；配置在 `ios/Podfile` + `project.pbxproj` 的 `IPHONEOS_DEPLOYMENT_TARGET`），低于此版本如 iOS 15.1 的 iPhone 8 装不上；Android 最低 API 24（`android/build.gradle` 的 `minSdkVersion`，targetSdk 36 / compileSdk 37）。改部署目标前先确认 sherpa-onnx 是否支持。
 - Android `namespace` 保持 `com.xiaoxiongapp`（与 Kotlin 包名一致），只有 `applicationId` 随 `appId` 变化；不要改 namespace，否则 R 类会找不到。
 - `app.json` 由同步脚本生成，`index.js` 从它读取 moduleName；无需手动改。
 - 不使用 xcconfig 注入签名配置：`baseConfigurationReference` 会被 `pod install` 覆写，签名设置直接写在 `project.pbxproj` 的 build settings 里。
