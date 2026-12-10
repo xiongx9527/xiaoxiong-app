@@ -201,6 +201,7 @@ function App() {
         `OAUTH:${oauthDebug.log || '(无)'}`,
         `OAUTH-state:${oauthDebug.tokenState || '(无)'}`,
         `SKILL:${remoteSkillDebug.count}${remoteSkillDebug.source ? '(' + remoteSkillDebug.source + ')' : ''} [${remoteSkillDebug.names}]${remoteSkillDebug.error ? ' err:' + remoteSkillDebug.error : ''}`,
+        `SKILL-match:${remoteSkillDebug.lastMatch || '(未问)'}`,
         `TTS:${getLastSpokenText().slice(0, 80)}`,
       ].join('\n'));
     }, 1000); // debug 面板刷新降到 1 秒，省电（仅 debug 开启时运行）

@@ -33,9 +33,11 @@ export interface RemoteSkillDebug {
   names: string;
   /** 最近一次清单来源：mcp / rest */
   source: string;
+  /** 最近一次问题命中的 skill（debug 面板验证首轮命中、未走 read_skill 试探轮） */
+  lastMatch: string;
 }
 /** 最近一次 skill 加载状态（供 debug 面板） */
-export const remoteSkillDebug: RemoteSkillDebug = { count: 0, details: 0, error: '', loadedAt: 0, names: '', source: '' };
+export const remoteSkillDebug: RemoteSkillDebug = { count: 0, details: 0, error: '', loadedAt: 0, names: '', source: '', lastMatch: '' };
 
 function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {

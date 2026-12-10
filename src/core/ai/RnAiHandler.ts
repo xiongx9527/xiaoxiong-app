@@ -27,7 +27,7 @@ import { initRemoteMcp, onMcpResourcesChanged } from '../tools/mcpTool';
 import { setMcpToolContext, isOAuthAuthorizeTool } from '../auth/oauthFlow';
 import {
   fetchSkillList, fetchSkillDetail, matchSkillsByText,
-  skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix,
+  skillsToManifest, skillsToPromptAddon, setSkillGuidePrefix, remoteSkillDebug,
   type SkillSummary, type RemoteSkill,
 } from '../tools/remoteSkill';
 
@@ -76,6 +76,8 @@ async function loadSkillAddon(text: string): Promise<string> {
   // 2. 正文：本地按 description 匹配，命中才调正文接口（未命中 0 token 开销）
   const manifest = skillsToManifest(skillListCache, t('skill.manifestHint'));
   const matched = matchSkillsByText(text, skillListCache);
+  // 记录最近一次命中（debug 面板可验证首轮命中、未走 read_skill 试探轮）
+  remoteSkillDebug.lastMatch = matched.length ? matched.map(s => s.name).join(',') : '(无)';
   if (!matched.length) return manifest; // 只放清单 + read_skill 提示，正文交给 LLM 自己读
 
   const timeout = new Promise<string>(r => setTimeout(() => r(''), 2000));
