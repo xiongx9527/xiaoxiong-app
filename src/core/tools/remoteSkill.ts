@@ -206,19 +206,23 @@ function bigrams(s: string): Set<string> {
 }
 
 /**
- * 用 name + description 做意图匹配：≥1 个 bigram 重合即命中（如"推荐商品"含"推荐"命中好价）。
- * 把 name 也纳入：部分 skill 名字自带语义（如"问数/好价"），问法里的词可能只在 name 出现、
- * 不在 description 里，纳入后可多捞回一些漏命中，省掉 LLM 先 read_skill 再调工具的一轮往返。
- * 闲聊误触发由 systemPrompt 的兜底约束解决（直接回答不调工具），门槛仍保持 1。
+ * 用 name + description 做意图匹配：统计 bigram 重合数，只保留得分最高的 skill（并列保留）。
+ * 为什么不用「有 1 个重合就命中」：宽泛问法（如"用 askdata 查"）的 bigram 会同时和多个
+ * skill 的 description 碰撞，把无关正文一起注入 prompt，反而干扰 LLM。按重合度取最优
+ * 既保留漏命中捞回（name 参与），又避免多命中。闲聊不命中由 systemPrompt 兜底约束。
  */
 export function matchSkillsByText(text: string, skills: SkillSummary[]): SkillSummary[] {
   const q = bigrams(text);
   if (!q.size) return [];
-  return skills.filter(s => {
+  const scored = skills.map(s => {
     const d = bigrams(`${s.name} ${s.description}`);
-    for (const g of q) if (d.has(g)) return true;
-    return false;
-  });
+    let score = 0;
+    for (const g of q) if (d.has(g)) score++;
+    return { s, score };
+  }).filter(x => x.score > 0);
+  if (!scored.length) return [];
+  const max = Math.max(...scored.map(x => x.score));
+  return scored.filter(x => x.score === max).map(x => x.s);
 }
 
 /** 把命中的 skill（清单 + 正文）拼成 systemPrompt 片段 */
