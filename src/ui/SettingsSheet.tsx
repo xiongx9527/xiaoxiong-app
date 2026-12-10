@@ -661,17 +661,18 @@ export function SettingsSheet({ visible, onClose }: Props) {
               </View>
             ) : null}
           </View>
-          {/* 单个实心「初始化」按钮：点击后结果只在弹框展示，行内不留文字 */}
-          <TouchableOpacity
-            onPress={initMcp}
-            disabled={mcpBusy}
-            activeOpacity={0.7}
-            style={[styles.mcpInitBtn, { backgroundColor: mcpBusy ? 'rgba(255,107,107,0.45)' : '#ff6b6b' }]}
-          >
-            <Text style={styles.mcpInitBtnText}>
-              {mcpBusy ? t('settings.mcpBusy') : `↻ ${t('settings.mcpInit')}`}
-            </Text>
-          </TouchableOpacity>
+          {/* 初始化按钮：与「清理全部缓存」同款样式 */}
+          <View style={styles.actionRow}>
+            <TouchableOpacity
+              onPress={initMcp}
+              disabled={mcpBusy}
+              style={[styles.resetBtn, styles.actionBtn]}
+            >
+              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>
+                {mcpBusy ? t('settings.mcpBusy') : t('settings.mcpInit')}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </Group>
 
         {/* 回答设置：思考慢提示 + 回答超时 */}
@@ -851,6 +852,62 @@ export function SettingsSheet({ visible, onClose }: Props) {
           </SettingRow>
         </Group>
 
+        {/* 缓存管理 */}
+        <Group {...groupProps(t('settings.groupCache'), false)}>
+          <SettingRow label={t('settings.cachePrompt')} hint={t('settings.cachePromptHint')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.infoText}>{cacheSize('prompt')}</Text>
+              <TouchableOpacity onPress={() => confirmClearCache('prompt')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
+                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.cacheTemp')} hint={t('settings.cacheTempHint')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.infoText}>{cacheSize('temp')}</Text>
+              <TouchableOpacity onPress={() => confirmClearCache('temp')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
+                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <View style={styles.actionRow}>
+            <TouchableOpacity onPress={() => confirmClearCache('all')} style={[styles.resetBtn, styles.actionBtn]}>
+              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.cacheClearAll')}</Text>
+            </TouchableOpacity>
+          </View>
+        </Group>
+
+        {/* 应用信息 */}
+        <Group {...groupProps(t('settings.appInfo'), false)}>
+          <SettingRow label={t('settings.appName')}>
+            <Text style={styles.infoText}>
+              {(appConfig as { environments?: Record<string, { displayName?: string }> }).environments?.[APP_ENV]?.displayName ?? appConfig.displayName}
+            </Text>
+          </SettingRow>
+          <SettingRow label={t('settings.envLabel')}>
+            <Text style={styles.infoText}>
+              {t(APP_ENV === 'dev' ? 'settings.envDev' : APP_ENV === 'test' ? 'settings.envTest' : 'settings.envPro')} ({APP_ENV})
+            </Text>
+          </SettingRow>
+          <SettingRow label={t('settings.versionLabel')}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Text style={styles.infoText}>{APP_VERSION}</Text>
+              {newVersionTag ? <Text style={styles.newVersionText}>{t('settings.newVersion')} {newVersionTag}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'current' ? <Text style={styles.infoText}>{t('settings.versionCurrent')}</Text> : null}
+              {!newVersionTag && versionCheckResult === 'empty' ? <Text style={styles.infoText}>{t('settings.changelogEmpty')}</Text> : null}
+              {versionCheckResult === 'fail' ? <Text style={styles.newVersionText}>{t('settings.changelogFail')}</Text> : null}
+              <TouchableOpacity onPress={checkLatestVersion} disabled={checkingVersion} style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 8 }]}>
+                <Text style={[styles.chipText, chipText(false)]}>{checkingVersion ? t('settings.checkingVersion') : t('settings.checkVersion')}</Text>
+              </TouchableOpacity>
+            </View>
+          </SettingRow>
+          <SettingRow label={t('settings.changelog')}>
+            <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
+              <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
+            </TouchableOpacity>
+          </SettingRow>
+        </Group>
+
         {/* 其他设置 */}
         <Group {...groupProps(t('settings.groupOther'), false)}>
           <SettingRow label={t('settings.debugMode')}>
@@ -912,62 +969,6 @@ export function SettingsSheet({ visible, onClose }: Props) {
               <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.resetDefault')}</Text>
             </TouchableOpacity>
           </View>
-        </Group>
-
-        {/* 缓存管理 */}
-        <Group {...groupProps(t('settings.groupCache'), false)}>
-          <SettingRow label={t('settings.cachePrompt')} hint={t('settings.cachePromptHint')}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={styles.infoText}>{cacheSize('prompt')}</Text>
-              <TouchableOpacity onPress={() => confirmClearCache('prompt')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
-                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
-              </TouchableOpacity>
-            </View>
-          </SettingRow>
-          <SettingRow label={t('settings.cacheTemp')} hint={t('settings.cacheTempHint')}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Text style={styles.infoText}>{cacheSize('temp')}</Text>
-              <TouchableOpacity onPress={() => confirmClearCache('temp')} style={[styles.chip, { borderColor: '#ff6b6b' }]}>
-                <Text style={[styles.chipText, { color: '#ff6b6b' }]}>{t('settings.cacheClear')}</Text>
-              </TouchableOpacity>
-            </View>
-          </SettingRow>
-          <View style={styles.actionRow}>
-            <TouchableOpacity onPress={() => confirmClearCache('all')} style={[styles.resetBtn, styles.actionBtn]}>
-              <Text style={[styles.resetBtnText, { color: '#ff6b6b' }]}>{t('settings.cacheClearAll')}</Text>
-            </TouchableOpacity>
-          </View>
-        </Group>
-
-        {/* 应用信息 */}
-        <Group {...groupProps(t('settings.appInfo'), false)}>
-          <SettingRow label={t('settings.appName')}>
-            <Text style={styles.infoText}>
-              {(appConfig as { environments?: Record<string, { displayName?: string }> }).environments?.[APP_ENV]?.displayName ?? appConfig.displayName}
-            </Text>
-          </SettingRow>
-          <SettingRow label={t('settings.envLabel')}>
-            <Text style={styles.infoText}>
-              {t(APP_ENV === 'dev' ? 'settings.envDev' : APP_ENV === 'test' ? 'settings.envTest' : 'settings.envPro')} ({APP_ENV})
-            </Text>
-          </SettingRow>
-          <SettingRow label={t('settings.versionLabel')}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={styles.infoText}>{APP_VERSION}</Text>
-              {newVersionTag ? <Text style={styles.newVersionText}>{t('settings.newVersion')} {newVersionTag}</Text> : null}
-              {!newVersionTag && versionCheckResult === 'current' ? <Text style={styles.infoText}>{t('settings.versionCurrent')}</Text> : null}
-              {!newVersionTag && versionCheckResult === 'empty' ? <Text style={styles.infoText}>{t('settings.changelogEmpty')}</Text> : null}
-              {versionCheckResult === 'fail' ? <Text style={styles.newVersionText}>{t('settings.changelogFail')}</Text> : null}
-              <TouchableOpacity onPress={checkLatestVersion} disabled={checkingVersion} style={[styles.chip, selectedChip(false), { paddingVertical: 4, paddingHorizontal: 8 }]}>
-                <Text style={[styles.chipText, chipText(false)]}>{checkingVersion ? t('settings.checkingVersion') : t('settings.checkVersion')}</Text>
-              </TouchableOpacity>
-            </View>
-          </SettingRow>
-          <SettingRow label={t('settings.changelog')}>
-            <TouchableOpacity onPress={() => setChangelogOpen(true)} style={[styles.chip, selectedChip(false)]}>
-              <Text style={[styles.chipText, chipText(false)]}>{t('settings.changelog')}</Text>
-            </TouchableOpacity>
-          </SettingRow>
         </Group>
 
       </ScrollView>
@@ -1037,8 +1038,6 @@ const styles = StyleSheet.create({
   chip: { paddingVertical: m.sm - m.xs, paddingHorizontal: m.md + m.xs, borderRadius: m.radiusPill, borderWidth: m.hairline },
   chipText: { fontSize: m.fontSm },
   mcpInput: { borderWidth: m.hairline, borderRadius: m.radiusSm, paddingVertical: m.sm, paddingHorizontal: m.md, fontSize: fs(m.fontSm), marginTop: 6 },
-  mcpInitBtn: { marginTop: 10, paddingVertical: m.sm + 2, borderRadius: m.radiusSm, alignItems: 'center', justifyContent: 'center' },
-  mcpInitBtnText: { color: '#fff', fontSize: fs(m.fontMd), fontWeight: '600', letterSpacing: 1 },
   settingBlock: { gap: m.sm },
   blockLabel: { fontSize: m.fontSm },
   swatches: { flexDirection: 'row', gap: m.sm },
