@@ -105,37 +105,52 @@ function App() {
   const [dataList, setDataList] = useState<DataListPayload | null>(null);
   // 数据到达后先显示小圆球，点击才展开报表/列表弹框
   const [dataPanelOpen, setDataPanelOpen] = useState(false);
-  // 小圆球 90s 无操作自动关闭，剩余秒数可见；倒计时始终在走，打开详情页也不暂停
+  // 小圆球 90s 无操作自动关闭，剩余秒数可见；倒计时始终在走，打开详情页也不暂停。
+  // 用「绝对到期时间 + 数据引用」避免竞态：旧倒计时归零与新数据到达同一刻时，
+  // 既不误清新数据、也能让新数据重新开始倒计时。
   const DATA_PEEK_SECONDS = 90;
   const [dataPeekRemaining, setDataPeekRemaining] = useState(DATA_PEEK_SECONDS);
   const dataPeekTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const prevHasData = useRef(false);
+  const peekDeadline = useRef(0);
+  const peekSource = useRef<{ report: DataReportPayload | null; list: DataListPayload | null }>({ report: null, list: null });
   const clearDataPeekTimer = () => {
     if (dataPeekTimer.current) { clearInterval(dataPeekTimer.current); dataPeekTimer.current = null; }
   };
-  // 只有「新数据到达」才重置倒计时；开关详情页不影响倒计时
   useEffect(() => {
-    const hasData = !!(dataReport || dataList);
-    if (hasData && !prevHasData.current) setDataPeekRemaining(DATA_PEEK_SECONDS);
-    prevHasData.current = hasData;
-  }, [dataReport, dataList]);
-  useEffect(() => {
-    clearDataPeekTimer();
-    if ((dataReport || dataList) && dataPeekRemaining > 0) {
-      dataPeekTimer.current = setInterval(() => {
-        setDataPeekRemaining(prev => {
-          if (prev <= 1) {
-            clearDataPeekTimer();
-            setDataReport(null);
-            setDataList(null);
-            setDataPanelOpen(false); // 详情页开着时计时到 0 也要复位，否则下条数据会跳过小圆球直接弹详情
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+    const prev = peekSource.current;
+    const isCurrent = (dataReport || dataList)
+      && dataReport === prev.report && dataList === prev.list;
+    // 同一份数据（如倒计时归零被清空后又设回）不重启；新数据才重置到期时间
+    const isNew = !!((dataReport || dataList)
+      && (dataReport !== prev.report || dataList !== prev.list));
+    peekSource.current = { report: dataReport, list: dataList };
+
+    if (!dataReport && !dataList) {
+      clearDataPeekTimer();
+      setDataPeekRemaining(DATA_PEEK_SECONDS);
+      return;
     }
-    // 故意不依赖 dataPeekRemaining：否则每秒重建定时器会抖动
+    if (isNew || peekDeadline.current <= Date.now()) {
+      peekDeadline.current = Date.now() + DATA_PEEK_SECONDS * 1000;
+      setDataPeekRemaining(DATA_PEEK_SECONDS);
+    } else if (isCurrent) {
+      // 数据未变，沿用原到期时间（保证详情页开关不重置倒计时）
+      setDataPeekRemaining(Math.max(0, Math.ceil((peekDeadline.current - Date.now()) / 1000)));
+    }
+
+    clearDataPeekTimer();
+    dataPeekTimer.current = setInterval(() => {
+      const left = Math.max(0, Math.ceil((peekDeadline.current - Date.now()) / 1000));
+      setDataPeekRemaining(left);
+      if (left <= 0) {
+        clearDataPeekTimer();
+        // 只清「当前正在计时的这份」：用引用比对，避免把同一刻到达的新数据误清
+        const src = peekSource.current;
+        setDataReport(cur => (src.report && cur === src.report ? null : cur));
+        setDataList(cur => (src.list && cur === src.list ? null : cur));
+        setDataPanelOpen(false);
+      }
+    }, 250);
     return clearDataPeekTimer;
   }, [dataReport, dataList]);
   const { width: winWidth } = useWindowDimensions();
