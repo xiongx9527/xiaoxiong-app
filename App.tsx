@@ -128,11 +128,17 @@ function App() {
     if (!dataReport && !dataList) {
       clearDataPeekTimer();
       setDataPeekRemaining(DATA_PEEK_SECONDS);
+      console.log('[PEEK] 数据清空，倒计时复位90s');
       return;
     }
-    if (isNew || peekDeadline.current <= Date.now()) {
+    const expired = peekDeadline.current <= Date.now();
+    if (isNew || expired) {
       peekDeadline.current = Date.now() + DATA_PEEK_SECONDS * 1000;
       setDataPeekRemaining(DATA_PEEK_SECONDS);
+      console.log('[PEEK] 新数据到达，重置倒计时90s',
+        'newReport=', !!dataReport && dataReport !== prev.report,
+        'newList=', !!dataList && dataList !== prev.list,
+        'expired=', expired);
     } else if (isCurrent) {
       // 数据未变，沿用原到期时间（保证详情页开关不重置倒计时）
       setDataPeekRemaining(Math.max(0, Math.ceil((peekDeadline.current - Date.now()) / 1000)));
@@ -149,6 +155,9 @@ function App() {
         // 只清「当前正在计时的这份」：引用比对避免误清同一刻到达的新数据。
         // 清掉后 effect 走空数据分支，会把剩余重置为 90s 备用。
         const src = peekSource.current;
+        const currentData = !!(dataReport || dataList);
+        console.log('[PEEK] 倒计时归零，尝试清理当前数据',
+          'hadReport=', !!src.report, 'hadList=', !!src.list, 'currentData=', currentData);
         setDataReport(cur => (src.report && cur === src.report ? null : cur));
         setDataList(cur => (src.list && cur === src.list ? null : cur));
         setDataPanelOpen(false);
