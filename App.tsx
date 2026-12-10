@@ -141,10 +141,13 @@ function App() {
     clearDataPeekTimer();
     dataPeekTimer.current = setInterval(() => {
       const left = Math.max(0, Math.ceil((peekDeadline.current - Date.now()) / 1000));
-      setDataPeekRemaining(left);
-      if (left <= 0) {
+      // 只在还有剩余时更新显示；归零时绝不 setDataPeekRemaining(0)，
+      // 否则若新数据已把剩余重置为 90，这个 0 会晚到覆盖它 → 新圆球显示却不倒计时。
+      if (left > 0) setDataPeekRemaining(left);
+      else {
         clearDataPeekTimer();
-        // 只清「当前正在计时的这份」：用引用比对，避免把同一刻到达的新数据误清
+        // 只清「当前正在计时的这份」：引用比对避免误清同一刻到达的新数据。
+        // 清掉后 effect 走空数据分支，会把剩余重置为 90s 备用。
         const src = peekSource.current;
         setDataReport(cur => (src.report && cur === src.report ? null : cur));
         setDataList(cur => (src.list && cur === src.list ? null : cur));
