@@ -52,9 +52,9 @@ case "$PLATFORM" in
     run_one "$PLATFORM"
     ;;
   all)
-    echo "===== 构建 iOS（$MODE） ====="
+    echo "===== 构建 iOS（${MODE}） ====="
     run_one ios
-    echo "===== 构建 Android（$MODE） ====="
+    echo "===== 构建 Android（${MODE}） ====="
     run_one android
     ;;
   *)

@@ -29,7 +29,7 @@ INSTALL_SFX="$([[ "$INSTALL_ENV" == "pro" ]] && echo "" || echo "-$INSTALL_ENV")
 # 需要先构建时，用与安装一致的环境构建（默认 dev），保证产物文件名对得上
 if [[ "$BUILD" == "1" ]]; then
   case "$PLATFORM" in ios|android|all) ;; *) echo "用法：$0 [ios|android|all] [iOS设备UDID] [--build]" >&2; exit 2 ;; esac
-  echo "==> 先构建（$PLATFORM，环境=$INSTALL_ENV）"
+  echo "==> 先构建（${PLATFORM}，环境=${INSTALL_ENV}）"
   APP_ENV="$INSTALL_ENV" bash scripts/build.sh "$PLATFORM"
 fi
 
