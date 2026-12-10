@@ -659,15 +659,18 @@ function App() {
           <Text style={{ color: c.text, fontSize: 22, lineHeight: 24 }}>{plusMenuOpen ? '×' : '+'}</Text>
         </TouchableOpacity>
         {plusMenuOpen ? (
-          <View style={[styles.plusMenu, { backgroundColor: c.cardBg, borderColor: c.border }]}>
+          <View style={[styles.plusMenu, { backgroundColor: c.orbCore, borderColor: c.border }]}>
             <TouchableOpacity
               style={styles.plusMenuItem}
+              activeOpacity={0.7}
               onPress={() => { setPlusMenuOpen(false); setSettingsOpen(true); }}
             >
               <Text style={{ color: c.text, fontSize: 14 }}>⚙ {t('settings.title')}</Text>
             </TouchableOpacity>
+            <View style={[styles.plusMenuDivider, { backgroundColor: c.border }]} />
             <TouchableOpacity
               style={styles.plusMenuItem}
+              activeOpacity={0.7}
               onPress={() => { setPlusMenuOpen(false); setHistoryModalOpen(true); }}
             >
               <Text style={{ color: c.text, fontSize: 14 }}>☰ {t('history.title')}</Text>
@@ -792,8 +795,13 @@ const styles = StyleSheet.create({
   // 右上角「+」：往屏幕内收一点，避免圆形按钮贴边被裁切
   plusDock: { position: 'absolute', right: 6, top: 28, zIndex: 20, alignItems: 'flex-end' },
   plusBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
-  plusMenu: { marginTop: 6, minWidth: 132, borderRadius: 10, borderWidth: 1, paddingVertical: 4, overflow: 'hidden' },
-  plusMenuItem: { paddingVertical: 10, paddingHorizontal: 14 },
+  plusMenu: {
+    marginTop: 6, minWidth: 148, borderRadius: 12, borderWidth: 1, overflow: 'hidden',
+    shadowColor: '#000', shadowOffset: { width: 0, height: 6 }, shadowOpacity: 0.35, shadowRadius: 12,
+    elevation: 8,
+  },
+  plusMenuItem: { paddingVertical: 12, paddingHorizontal: 16 },
+  plusMenuDivider: { height: 1, marginHorizontal: 12 },
   stage: { alignItems: 'center', gap: 14, paddingVertical: 12 },
   orbWrap: { position: 'relative', width: 148, height: 148, alignItems: 'center', justifyContent: 'center' },
   bottomText: { position: 'absolute', left: 18, right: 18, bottom: 40 },

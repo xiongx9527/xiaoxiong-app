@@ -111,9 +111,12 @@ export function createRnAiHandler(): AiHandler | null {
     // 远程 MCP 异步注册（连接+工具发现+探活重连），连不上不影响本地工具与基本对话。
     const toolkit = createLocalToolkit(config.builtins, getContext);
     setMcpToolContext(toolkit, getContext);
-    await initRemoteMcp(toolkit, config.mcp);
-    // 远程 skill 指引（购物/问数等场景的操作规则），失败静默不影响对话
-    const skillAddon = await loadSkillAddon(text);
+    // MCP 握手/工具发现 与 skill 指引加载并行：两者互不依赖，串行会叠加两段网络等待。
+    // skill 若因 MCP 尚未就绪走了 REST 回退也无妨：空清单不写时间戳，MCP ready 后下一轮重拉。
+    const [, skillAddon] = await Promise.all([
+      initRemoteMcp(toolkit, config.mcp),
+      loadSkillAddon(text), // 远程 skill 指引（购物/问数等场景的操作规则），失败静默不影响对话
+    ]);
     // maxIters 放大到 6：1 次回答 + 最多 5 轮工具调用/结果回灌。
     const agent = new Agent({
       name: '小熊助手',
